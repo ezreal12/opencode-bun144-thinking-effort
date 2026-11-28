@@ -2381,6 +2381,109 @@ noLLMServer.instance(
   },
 )
 
+noLLMServer.instance(
+  "subagent session inherits the parent session variant",
+  () =>
+    Effect.gen(function* () {
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const parent = yield* sessions.create({})
+
+      const parentMessage = yield* prompt.prompt({
+        sessionID: parent.id,
+        agent: "build",
+        model: ref,
+        variant: "xhigh",
+        noReply: true,
+        parts: [{ type: "text", text: "parent" }],
+      })
+      if (parentMessage.info.role !== "user") throw new Error("expected user message")
+      expect(parentMessage.info.model.variant).toBe("xhigh")
+
+      const child = yield* sessions.create({ parentID: parent.id })
+      const childMessage = yield* prompt.prompt({
+        sessionID: child.id,
+        agent: "build",
+        model: ref,
+        noReply: true,
+        parts: [{ type: "text", text: "child" }],
+      })
+      if (childMessage.info.role !== "user") throw new Error("expected user message")
+      expect(childMessage.info.model.variant).toBe("xhigh")
+    }),
+  {
+    config: {
+      ...cfg,
+      provider: {
+        ...cfg.provider,
+        test: {
+          ...cfg.provider.test,
+          models: {
+            "test-model": {
+              ...cfg.provider.test.models["test-model"],
+              variants: { xhigh: {}, high: {} },
+            },
+          },
+        },
+      },
+    },
+  },
+)
+
+noLLMServer.instance(
+  "subagent session keeps the parent variant out when it runs another model",
+  () =>
+    Effect.gen(function* () {
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const parent = yield* sessions.create({})
+
+      const parentMessage = yield* prompt.prompt({
+        sessionID: parent.id,
+        agent: "build",
+        model: ref,
+        variant: "xhigh",
+        noReply: true,
+        parts: [{ type: "text", text: "parent" }],
+      })
+      if (parentMessage.info.role !== "user") throw new Error("expected user message")
+      expect(parentMessage.info.model.variant).toBe("xhigh")
+
+      const child = yield* sessions.create({ parentID: parent.id })
+      const childMessage = yield* prompt.prompt({
+        sessionID: child.id,
+        agent: "build",
+        model: { providerID: ProviderV2.ID.make("test"), modelID: ModelV2.ID.make("other-model") },
+        noReply: true,
+        parts: [{ type: "text", text: "child" }],
+      })
+      if (childMessage.info.role !== "user") throw new Error("expected user message")
+      expect(childMessage.info.model.variant).toBeUndefined()
+    }),
+  {
+    config: {
+      ...cfg,
+      provider: {
+        ...cfg.provider,
+        test: {
+          ...cfg.provider.test,
+          models: {
+            "test-model": {
+              ...cfg.provider.test.models["test-model"],
+              variants: { xhigh: {}, high: {} },
+            },
+            "other-model": {
+              ...cfg.provider.test.models["test-model"],
+              id: "other-model",
+              variants: { xhigh: {}, high: {} },
+            },
+          },
+        },
+      },
+    },
+  },
+)
+
 // Agent / command resolution errors
 
 noLLMServer.instance(

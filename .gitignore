@@ -33,3 +33,12 @@ logs/
 *.bun-build
 tsconfig.tsbuildinfo
 /artifacts/
+
+# superpowers subagent-driven-development scratch workspace
+.superpowers/
+
+# scratch directories created by a dev run (opencode writes run transcripts and
+# workspace-scoped caches into the current working directory)
+/runs/
+/packages/opencode/runs/
+/packages/opencode/undefined/

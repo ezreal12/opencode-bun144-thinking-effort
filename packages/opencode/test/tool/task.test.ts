@@ -24,6 +24,7 @@ import { disposeAllInstances } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
+import { Provider } from "@/provider/provider"
 
 afterEach(async () => {
   await disposeAllInstances()
@@ -282,6 +283,193 @@ describe("tool.task", () => {
       expect(seen?.sessionID).toBe(child.id)
       expect(seen?.variant).toBe("xhigh")
     }),
+  )
+
+  it.instance(
+    "execute keeps the parent variant when the subagent pins the same model",
+    () =>
+      Effect.gen(function* () {
+        const { chat, assistant } = yield* seed()
+        const tool = yield* TaskTool
+        const def = yield* tool.init()
+        let seen: SessionPrompt.PromptInput | undefined
+        const promptOps = stubOps({ text: "done", onPrompt: (input) => (seen = input) })
+
+        yield* def.execute(
+          {
+            description: "inspect bug",
+            prompt: "look into the cache key path",
+            subagent_type: "pinned",
+          },
+          {
+            sessionID: chat.id,
+            messageID: assistant.id,
+            agent: "build",
+            abort: new AbortController().signal,
+            extra: { promptOps },
+            messages: [],
+            metadata: () => Effect.void,
+            ask: () => Effect.void,
+          },
+        )
+
+        expect(seen?.variant).toBe("xhigh")
+      }),
+    {
+      config: {
+        agent: {
+          pinned: {
+            mode: "subagent",
+            model: "test/test-model",
+          },
+        },
+      },
+    },
+  )
+
+  it.instance(
+    "execute keeps the parent variant when the subagent pins a model that publishes it",
+    () =>
+      Effect.gen(function* () {
+        const { chat, assistant } = yield* seed()
+        const tool = yield* TaskTool
+        const def = yield* tool.init()
+        let seen: SessionPrompt.PromptInput | undefined
+        const promptOps = stubOps({ text: "done", onPrompt: (input) => (seen = input) })
+
+        yield* def
+          .execute(
+            {
+              description: "inspect bug",
+              prompt: "look into the cache key path",
+              subagent_type: "pinned",
+            },
+            {
+              sessionID: chat.id,
+              messageID: assistant.id,
+              agent: "build",
+              abort: new AbortController().signal,
+              extra: { promptOps },
+              messages: [],
+              metadata: () => Effect.void,
+              ask: () => Effect.void,
+            },
+          )
+          .pipe(
+            Effect.provideService(
+              Provider.Service,
+              Provider.Service.of({
+                getModel: () => Effect.succeed({ variants: { xhigh: { effort: "xhigh" } } } as any),
+              } as any),
+            ),
+          )
+
+        expect(seen?.variant).toBe("xhigh")
+      }),
+    {
+      config: {
+        agent: {
+          pinned: {
+            mode: "subagent",
+            model: "test/other-model",
+          },
+        },
+      },
+    },
+  )
+
+  it.instance(
+    "execute drops the parent variant when the subagent pins a model without that variant",
+    () =>
+      Effect.gen(function* () {
+        const { chat, assistant } = yield* seed()
+        const tool = yield* TaskTool
+        const def = yield* tool.init()
+        let seen: SessionPrompt.PromptInput | undefined
+        const promptOps = stubOps({ text: "done", onPrompt: (input) => (seen = input) })
+
+        yield* def
+          .execute(
+            {
+              description: "inspect bug",
+              prompt: "look into the cache key path",
+              subagent_type: "pinned",
+            },
+            {
+              sessionID: chat.id,
+              messageID: assistant.id,
+              agent: "build",
+              abort: new AbortController().signal,
+              extra: { promptOps },
+              messages: [],
+              metadata: () => Effect.void,
+              ask: () => Effect.void,
+            },
+          )
+          .pipe(
+            Effect.provideService(
+              Provider.Service,
+              Provider.Service.of({
+                getModel: () => Effect.succeed({ variants: {} } as any),
+              } as any),
+            ),
+          )
+
+        expect(seen?.variant).toBeUndefined()
+      }),
+    {
+      config: {
+        agent: {
+          pinned: {
+            mode: "subagent",
+            model: "test/other-model",
+          },
+        },
+      },
+    },
+  )
+
+  it.instance(
+    "execute prefers the agent's own variant over the parent variant",
+    () =>
+      Effect.gen(function* () {
+        const { chat, assistant } = yield* seed()
+        const tool = yield* TaskTool
+        const def = yield* tool.init()
+        let seen: SessionPrompt.PromptInput | undefined
+        const promptOps = stubOps({ text: "done", onPrompt: (input) => (seen = input) })
+
+        yield* def.execute(
+          {
+            description: "inspect bug",
+            prompt: "look into the cache key path",
+            subagent_type: "pinned",
+          },
+          {
+            sessionID: chat.id,
+            messageID: assistant.id,
+            agent: "build",
+            abort: new AbortController().signal,
+            extra: { promptOps },
+            messages: [],
+            metadata: () => Effect.void,
+            ask: () => Effect.void,
+          },
+        )
+
+        expect(seen?.variant).toBe("max")
+      }),
+    {
+      config: {
+        agent: {
+          pinned: {
+            mode: "subagent",
+            model: "test/test-model",
+            variant: "max",
+          },
+        },
+      },
+    },
   )
 
   it.instance("execute surfaces child errors with a resumable task_id", () =>

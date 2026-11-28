@@ -57,6 +57,7 @@ import { usePromptWorkspace } from "./workspace"
 import { usePromptMove } from "./move"
 import { readLocalAttachment } from "./local-attachment"
 import { useLocation } from "../../context/location"
+import { useThinkingEffort } from "../../context/thinking-effort"
 
 registerOpencodeSpinner()
 
@@ -147,6 +148,7 @@ export function Prompt(props: PromptProps) {
 
   const leader = useLeaderActive()
   const local = useLocal()
+  const effort = useThinkingEffort()
   const args = useArgs()
   const paths = useTuiPaths()
   const location = useLocation()
@@ -858,6 +860,64 @@ export function Prompt(props: PromptProps) {
       bindings: [{ key: "backspace", desc: "Exit shell mode", group: "Prompt", cmd: () => setStore("mode", "normal") }],
     }
   })
+  // The managed textarea layer owns cursor movement and is registered at startup.
+  // These layers are registered later and with a higher priority, so they win the key
+  // only where the cursor has nothing left to do: left at the start of the text and
+  // right at its end. Everywhere else the arrow keeps moving the cursor.
+  useBindings(() => {
+    return {
+      target: inputTarget,
+      priority: 1,
+      enabled: (() => {
+        cursorVersion()
+        return (
+          inputTarget() !== undefined &&
+          !props.disabled &&
+          store.mode === "normal" &&
+          !auto()?.visible &&
+          showEffort() &&
+          input?.cursorOffset === 0
+        )
+      })(),
+      bindings: [
+        {
+          key: "left",
+          desc: "Lower thinking effort",
+          group: "Prompt",
+          cmd: () => effort.cycle(-1),
+        },
+      ],
+    }
+  })
+
+  useBindings(() => {
+    return {
+      target: inputTarget,
+      priority: 1,
+      enabled: (() => {
+        cursorVersion()
+        return (
+          inputTarget() !== undefined &&
+          !props.disabled &&
+          store.mode === "normal" &&
+          !auto()?.visible &&
+          showEffort() &&
+          input !== undefined &&
+          // The cursor offset counts display columns, so "at the end" has to be
+          // compared against the display width of the text, not its UTF-16 length.
+          input.cursorOffset === promptOffsetWidth(input.plainText)
+        )
+      })(),
+      bindings: [
+        {
+          key: "right",
+          desc: "Raise thinking effort",
+          group: "Prompt",
+          cmd: () => effort.cycle(1),
+        },
+      ],
+    }
+  })
 
   useBindings(() => {
     return {
@@ -1293,7 +1353,12 @@ export function Prompt(props: PromptProps) {
     return local.agent.color(agent.name)
   })
 
+  // The thinking effort control owns the level display for MiniMax M3.1 models,
+  // so the generic variant indicator steps aside for them.
+  const showEffort = createMemo(() => effort.supported())
+
   const showVariant = createMemo(() => {
+    if (showEffort()) return false
     const variants = local.model.variant.list()
     if (variants.length === 0) return false
     const current = local.model.variant.current()
@@ -1304,6 +1369,10 @@ export function Prompt(props: PromptProps) {
   const modelMetaAlpha = createFadeIn(() => !!local.agent.current() && store.mode === "normal", animationsEnabled)
   const variantMetaAlpha = createFadeIn(
     () => !!local.agent.current() && store.mode === "normal" && showVariant(),
+    animationsEnabled,
+  )
+  const effortMetaAlpha = createFadeIn(
+    () => !!local.agent.current() && store.mode === "normal" && showEffort(),
     animationsEnabled,
   )
   const borderHighlight = createMemo(() => tint(theme.border, highlight(), agentMetaAlpha()))
@@ -1467,6 +1536,15 @@ export function Prompt(props: PromptProps) {
                             <text>
                               <span style={{ fg: fadeColor(theme.warning, variantMetaAlpha()), bold: true }}>
                                 {local.model.variant.current()}
+                              </span>
+                            </text>
+                          </Show>
+                          <Show when={showEffort()}>
+                            <text fg={fadeColor(theme.textMuted, effortMetaAlpha())}>·</text>
+                            <text fg={fadeColor(theme.textMuted, effortMetaAlpha())}>thinking</text>
+                            <text>
+                              <span style={{ fg: fadeColor(theme.warning, effortMetaAlpha()), bold: true }}>
+                                {effort.current()}
                               </span>
                             </text>
                           </Show>

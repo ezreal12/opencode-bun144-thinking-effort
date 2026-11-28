@@ -643,15 +643,29 @@ const layer = Layer.effect(
         throw error
       }
 
+      const current = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
+      const parent = current.parentID ? yield* sessions.get(current.parentID).pipe(Effect.orDie) : undefined
       const model = input.model ?? ag.model ?? (yield* currentModel(input.sessionID))
       const same = ag.model && model.providerID === ag.model.providerID && model.modelID === ag.model.modelID
+      // A variant belongs to the model that produced it, so a subagent can only reuse the
+      // parent's variant while it runs the same model.
+      const parentVariant =
+        parent?.model?.variant &&
+        parent.model.variant !== "default" &&
+        parent.model.providerID === model.providerID &&
+        parent.model.id === model.modelID
+          ? parent.model.variant
+          : undefined
       const full =
-        !input.variant && ag.variant && same
+        !input.variant && (ag.variant || parentVariant)
           ? yield* provider
               .getModel(model.providerID, model.modelID)
               .pipe(Effect.catchIf(Provider.ModelNotFoundError.isInstance, () => Effect.succeed(undefined)))
           : undefined
-      const variant = input.variant ?? (ag.variant && full?.variants?.[ag.variant] ? ag.variant : undefined)
+      const variant =
+        input.variant ??
+        (ag.variant && same && full?.variants?.[ag.variant] ? ag.variant : undefined) ??
+        (parentVariant && full?.variants?.[parentVariant] ? parentVariant : undefined)
 
       const info: SessionV1.User = {
         id: input.messageID ?? MessageID.ascending(),
@@ -669,7 +683,6 @@ const layer = Layer.effect(
         format: input.format,
       }
 
-      const current = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
       if (
         current.agent !== info.agent ||
         current.model?.providerID !== info.model.providerID ||

@@ -51,6 +51,7 @@ import { DialogSessionList } from "./component/dialog-session-list"
 import { DialogWorkspaceList } from "./component/dialog-workspace-list"
 import { DialogConsoleOrg } from "./component/dialog-console-org"
 import { ThemeProvider, useTheme } from "./context/theme"
+import { useThinkingEffort } from "./context/thinking-effort"
 import { Home } from "./routes/home"
 import { Session } from "./routes/session"
 import { PromptHistoryProvider } from "./component/prompt/history"
@@ -80,6 +81,7 @@ import {
 
 import type { EventSource } from "./context/sdk"
 import { DialogVariant } from "./component/dialog-variant"
+import { DialogThinking, thinkingEffortCommand } from "./component/dialog-thinking"
 import { createTuiAttention } from "./attention"
 import * as TuiAudio from "./audio"
 import { win32DisableProcessedInput, win32FlushInputBuffer } from "./terminal-win32"
@@ -115,6 +117,7 @@ const appBindingCommands = [
   "agent.cycle.reverse",
   "variant.cycle",
   "variant.list",
+  "session.thinking.effort",
   "provider.connect",
   "console.org.switch",
   "opencode.status",
@@ -357,6 +360,7 @@ function App(props: { onSnapshot?: () => Promise<string[]>; pluginHost: TuiPlugi
   const renderer = useRenderer()
   const dialog = useDialog()
   const local = useLocal()
+  const effort = useThinkingEffort()
   const kv = useKV()
   const keymap = useOpencodeKeymap()
   const event = useEvent()
@@ -714,6 +718,13 @@ function App(props: { onSnapshot?: () => Promise<string[]>; pluginHost: TuiPlugi
           dialog.replace(() => <DialogVariant />)
         },
       },
+      thinkingEffortCommand({
+        effort,
+        toast,
+        open: () => {
+          dialog.replace(() => <DialogThinking />)
+        },
+      }),
       {
         name: "agent.cycle.reverse",
         title: "Agent cycle reverse",

@@ -787,7 +787,33 @@ function googleThinkingVariants(model: Provider.Model): Record<string, Record<st
   )
 }
 
+// MiniMax M3.1 tuning levels, matching the values MiniMax accepts for
+// output_config.effort (Anthropic transport) and reasoning_effort (OpenAI transport).
+const MINIMAX_EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"]
+
+// The M3.1 match is digit-aware, so a hypothetical future "minimax-m3.10" does not
+// inherit the M3.1 effort path.
+const MINIMAX_M3_1 = /minimax-m3\.1(?!\d)/
+
+// MiniMax M3.1 cannot disable thinking: a "disabled" request is rejected with HTTP 400,
+// so only depth levels are produced here. M3.1-Flash and M3.1-Flash-Preview both match.
+function minimaxEffortVariants(model: Provider.Model): Record<string, Record<string, any>> | undefined {
+  if (!MINIMAX_M3_1.test(model.api.id.toLowerCase())) return
+  if (["@ai-sdk/anthropic", "@ai-sdk/google-vertex/anthropic"].includes(model.api.npm)) {
+    return Object.fromEntries(MINIMAX_EFFORT_LEVELS.map((level) => [level, { effort: level }]))
+  }
+  if (model.api.npm === "@ai-sdk/openai-compatible") {
+    return Object.fromEntries(MINIMAX_EFFORT_LEVELS.map((level) => [level, { reasoningEffort: level }]))
+  }
+  return
+}
+
 export function variants(model: Provider.Model): Record<string, Record<string, any>> {
+  // MiniMax M3.1 exposes a five-level thinking depth. Detect it from the model id so a
+  // custom provider entry works without declaring "reasoning": true in the config.
+  const minimax = minimaxEffortVariants(model)
+  if (minimax) return minimax
+
   if (!model.capabilities.reasoning) return {}
 
   const id = model.id.toLowerCase()
@@ -796,6 +822,7 @@ export function variants(model: Provider.Model): Record<string, Record<string, a
   )
   if (
     model.api.id.toLowerCase().includes("minimax-m3") &&
+    !MINIMAX_M3_1.test(model.api.id.toLowerCase()) &&
     ["@ai-sdk/anthropic", "@ai-sdk/openai-compatible"].includes(model.api.npm)
   ) {
     if (["nvidia", "lilac"].includes(model.providerID)) {

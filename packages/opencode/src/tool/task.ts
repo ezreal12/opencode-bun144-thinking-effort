@@ -7,10 +7,11 @@ import { Session } from "@/session/session"
 import { SessionID, MessageID } from "../session/schema"
 import { MessageV2 } from "../session/message-v2"
 import { Agent } from "../agent/agent"
+import { Provider } from "@/provider/provider"
 import { deriveSubagentSessionPermission } from "../agent/subagent-permissions"
 import type { SessionPrompt } from "../session/prompt"
 import { Config } from "@/config/config"
-import { Effect, Exit, Schema, Scope } from "effect"
+import { Effect, Exit, Option, Schema, Scope } from "effect"
 import { EffectBridge } from "@/effect/bridge"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { Database } from "@opencode-ai/core/database/database"
@@ -77,6 +78,24 @@ function renderOutput(input: {
     "</task>",
   ].join("\n")
 }
+
+// The parent's variant describes the parent's model. A subagent that pins its own model
+// carries it over only when that model publishes the same variant.
+const resolveVariant = Effect.fnUntraced(function* (input: {
+  candidate: string | undefined
+  model: NonNullable<Agent.Info["model"]>
+  parent: NonNullable<Agent.Info["model"]>
+}) {
+  if (!input.candidate) return undefined
+  if (input.model.providerID === input.parent.providerID && input.model.modelID === input.parent.modelID)
+    return input.candidate
+  const provider = yield* Effect.serviceOption(Provider.Service)
+  if (Option.isNone(provider)) return undefined
+  const target = yield* provider.value
+    .getModel(input.model.providerID, input.model.modelID)
+    .pipe(Effect.catchIf(Provider.ModelNotFoundError.isInstance, () => Effect.succeed(undefined)))
+  return target?.variants?.[input.candidate] ? input.candidate : undefined
+})
 
 export const TaskTool = Tool.define(
   id,
@@ -176,12 +195,12 @@ export const TaskTool = Tool.define(
         Effect.orDie,
       )
       if (msg.info.role !== "assistant") return yield* Effect.fail(new Error("Not an assistant message"))
-      const variant = msg.info.variant
-
-      const model = next.model ?? {
+      const parentVariant = msg.info.variant
+      const parentModel = {
         modelID: msg.info.modelID,
         providerID: msg.info.providerID,
       }
+      const model = next.model ?? parentModel
       const metadata = {
         parentSessionId: ctx.sessionID,
         sessionId: nextSession.id,
@@ -206,7 +225,11 @@ export const TaskTool = Tool.define(
             modelID: model.modelID,
             providerID: model.providerID,
           },
-          variant: next.model ? undefined : variant,
+          variant: yield* resolveVariant({
+            candidate: next.model ? (next.variant ?? parentVariant) : parentVariant,
+            model,
+            parent: parentModel,
+          }),
           agent: next.name,
           parts,
         })
@@ -233,7 +256,7 @@ export const TaskTool = Tool.define(
           .prompt({
             sessionID: ctx.sessionID,
             agent: currentParent.agent ?? ctx.agent,
-            variant,
+            variant: parentVariant,
             parts: [
               {
                 type: "text",
