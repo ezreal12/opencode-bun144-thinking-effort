@@ -278,7 +278,10 @@ const layer = Layer.effect(
               options: {},
               native: false,
             }
-          if (value.model) item.model = Provider.parseModel(value.model)
+          // Agent profiles never pin a model. Whatever a profile, plugin (e.g. omO's generated
+          // defaults) or pm-skills file says, the agent runs on the model the user selected:
+          // the session's model, or the TUI's current model for a new session. `model` is kept
+          // in the schema for compatibility but is intentionally not loaded here.
           item.variant = value.variant ?? item.variant
           item.prompt = value.prompt ?? item.prompt
           item.description = value.description ?? item.description

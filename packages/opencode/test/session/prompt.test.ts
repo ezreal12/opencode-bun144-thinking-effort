@@ -2311,7 +2311,7 @@ it.instance("records aborted errors when prompt is cancelled mid-stream", () =>
 // Agent variant
 
 noLLMServer.instance(
-  "applies agent variant only when using agent model",
+  "profile variant is never applied because profiles do not pin a model",
   () =>
     Effect.gen(function* () {
       const prompt = yield* SessionPrompt.Service
@@ -2328,7 +2328,7 @@ noLLMServer.instance(
       if (other.info.role !== "user") throw new Error("expected user message")
       expect(other.info.model.variant).toBeUndefined()
 
-      // A fresh session has no model yet, so the agent's pinned model and variant apply.
+      // A profile never pins a model, so its variant is not applied even on a fresh session.
       const fresh = yield* sessions.create({})
       const match = yield* prompt.prompt({
         sessionID: fresh.id,
@@ -2337,12 +2337,7 @@ noLLMServer.instance(
         parts: [{ type: "text", text: "hello again" }],
       })
       if (match.info.role !== "user") throw new Error("expected user message")
-      expect(match.info.model).toEqual({
-        providerID: ProviderV2.ID.make("test"),
-        modelID: ModelV2.ID.make("test-model"),
-        variant: "xhigh",
-      })
-      expect(match.info.model.variant).toBe("xhigh")
+      expect(match.info.model.variant).toBeUndefined()
       yield* sessions.remove(fresh.id)
 
       // In a session that already runs kimi, the agent's pin must not override the session's model.

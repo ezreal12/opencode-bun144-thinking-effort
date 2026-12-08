@@ -187,8 +187,8 @@ it.instance(
     Effect.gen(function* () {
       const custom = yield* load((svc) => svc.get("my_custom_agent"))
       expect(custom).toBeDefined()
-      expect(String(custom?.model?.providerID)).toBe("openai")
-      expect(String(custom?.model?.modelID)).toBe("gpt-4")
+      // A profile never pins a model: the configured `model` is ignored.
+      expect(custom?.model).toBeUndefined()
       expect(custom?.description).toBe("My custom agent")
       expect(custom?.temperature).toBe(0.5)
       expect(custom?.topP).toBe(0.9)
@@ -215,8 +215,7 @@ it.instance(
     Effect.gen(function* () {
       const build = yield* load((svc) => svc.get("build"))
       expect(build).toBeDefined()
-      expect(String(build?.model?.providerID)).toBe("anthropic")
-      expect(String(build?.model?.modelID)).toBe("claude-3")
+      expect(build?.model).toBeUndefined()
       expect(build?.description).toBe("Custom build agent")
       expect(build?.temperature).toBe(0.7)
       expect(build?.color).toBe("#FF0000")
