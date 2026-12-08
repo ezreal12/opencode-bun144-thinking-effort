@@ -235,9 +235,13 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
 
       const currentModel = createMemo(() => {
         const a = agent.current()
+        // Order: this agent's own selection -> the model the user picked most recently
+        // (shared by all agents) -> the agent profile's pinned model -> config fallback.
+        // The profile pin is only a default for agents the user has not chosen a model for.
         return (
           getFirstValidModel(
             () => a && modelStore.model[a.name],
+            () => modelStore.recent[0],
             () => a && a.model,
             fallbackModel,
           ) ?? undefined

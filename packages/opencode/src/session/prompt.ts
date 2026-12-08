@@ -466,7 +466,8 @@ const layer = Layer.effect(
               yield* events.publish(Session.Event.Error, { sessionID: input.sessionID, error: error.toObject() })
               throw error
             }
-            const model = input.model ?? agent.model ?? (yield* currentModel(input.sessionID))
+            const model =
+              input.model ?? (yield* sessionModel(input.sessionID)) ?? agent.model ?? (yield* currentModel(input.sessionID))
             const userMsg: SessionV1.User = {
               id: input.messageID ?? MessageID.ascending(),
               sessionID: input.sessionID,
@@ -611,7 +612,8 @@ const layer = Layer.effect(
       return yield* Effect.die(err)
     })
 
-    const currentModel = Effect.fnUntraced(function* (sessionID: SessionID) {
+    /** The model this session last ran on (the user's latest selection), or undefined for a fresh session. */
+    const sessionModel = Effect.fnUntraced(function* (sessionID: SessionID) {
       const current = yield* db
         .select({ model: SessionTable.model })
         .from(SessionTable)
@@ -629,7 +631,11 @@ const layer = Layer.effect(
         .findMessage(sessionID, (m) => m.info.role === "user" && !!m.info.model)
         .pipe(Effect.orDie)
       if (Option.isSome(match) && match.value.info.role === "user") return match.value.info.model
-      return yield* provider.defaultModel().pipe(Effect.orDie)
+      return undefined
+    })
+
+    const currentModel = Effect.fnUntraced(function* (sessionID: SessionID) {
+      return (yield* sessionModel(sessionID)) ?? (yield* provider.defaultModel().pipe(Effect.orDie))
     })
 
     const createUserMessage = Effect.fn("SessionPrompt.createUserMessage")(function* (input: PromptInput) {
@@ -645,7 +651,10 @@ const layer = Layer.effect(
 
       const current = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
       const parent = current.parentID ? yield* sessions.get(current.parentID).pipe(Effect.orDie) : undefined
-      const model = input.model ?? ag.model ?? (yield* currentModel(input.sessionID))
+      // Explicit model > the session's current model > the agent profile's pin > provider default.
+      // A profile pin must not override the model the user is running in this session.
+      const model =
+        input.model ?? (yield* sessionModel(input.sessionID)) ?? ag.model ?? (yield* currentModel(input.sessionID))
       const same = ag.model && model.providerID === ag.model.providerID && model.modelID === ag.model.modelID
       // A variant belongs to the model that produced it, so a subagent can only reuse the
       // parent's variant while it runs the same model.
@@ -1423,11 +1432,13 @@ const layer = Layer.effect(
 
       const taskModel = yield* Effect.gen(function* () {
         if (cmd.model) return Provider.parseModel(cmd.model)
+        if (input.model) return Provider.parseModel(input.model)
+        const sessionCurrent = yield* sessionModel(input.sessionID)
+        if (sessionCurrent) return sessionCurrent
         if (cmd.agent) {
           const cmdAgent = yield* agents.get(cmd.agent)
           if (cmdAgent?.model) return cmdAgent.model
         }
-        if (input.model) return Provider.parseModel(input.model)
         return yield* currentModel(input.sessionID)
       })
 

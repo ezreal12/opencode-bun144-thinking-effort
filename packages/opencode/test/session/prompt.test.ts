@@ -945,7 +945,7 @@ it.instance("loop continues when finish is stop but assistant has tool parts", (
   }),
 )
 
-it.instance("failed subtask preserves metadata on error tool state", () =>
+it.instance("subtask runs on the parent's model even when the agent profile pins another", () =>
   Effect.gen(function* () {
     const { llm } = yield* useServerConfig((url) => ({
       ...providerCfg(url),
@@ -963,28 +963,26 @@ it.instance("failed subtask preserves metadata on error tool state", () =>
       prompt: "look into the cache key path",
       subagent_type: "general",
     })
-    yield* llm.text("done")
+    yield* llm.text("subagent done")
+    yield* llm.text("parent done")
     const msg = yield* user(chat.id, "hello")
     yield* addSubtask(chat.id, msg.id)
 
     const result = yield* prompt.loop({ sessionID: chat.id })
     expect(result.info.role).toBe("assistant")
-    expect(yield* llm.calls).toBe(2)
+    expect(yield* llm.calls).toBe(3)
 
     const msgs = yield* MessageV2.filterCompactedEffect(chat.id)
     const taskMsg = msgs.find((item) => item.info.role === "assistant" && item.info.agent === "general")
     expect(taskMsg?.info.role).toBe("assistant")
     if (!taskMsg || taskMsg.info.role !== "assistant") return
 
-    const tool = errorTool(taskMsg.parts)
-    if (!tool) return
-
-    expect(tool.state.error).toContain("Tool execution failed")
-    expect(tool.state.metadata).toBeDefined()
-    expect(tool.state.metadata?.sessionId).toBeDefined()
+    const tool = toolPart(taskMsg.parts)
+    if (tool?.state.status !== "completed") throw new Error("expected the task tool to complete")
+    // The subagent inherits the parent's model (the user's selection), not the profile's pin.
     expect(tool.state.metadata?.model).toEqual({
-      providerID: ProviderV2.ID.make("test"),
-      modelID: ModelV2.ID.make("missing-model"),
+      providerID: ref.providerID,
+      modelID: ref.modelID,
     })
   }),
 )
@@ -2330,8 +2328,10 @@ noLLMServer.instance(
       if (other.info.role !== "user") throw new Error("expected user message")
       expect(other.info.model.variant).toBeUndefined()
 
+      // A fresh session has no model yet, so the agent's pinned model and variant apply.
+      const fresh = yield* sessions.create({})
       const match = yield* prompt.prompt({
-        sessionID: session.id,
+        sessionID: fresh.id,
         agent: "build",
         noReply: true,
         parts: [{ type: "text", text: "hello again" }],
@@ -2343,6 +2343,18 @@ noLLMServer.instance(
         variant: "xhigh",
       })
       expect(match.info.model.variant).toBe("xhigh")
+      yield* sessions.remove(fresh.id)
+
+      // In a session that already runs kimi, the agent's pin must not override the session's model.
+      const sticky = yield* prompt.prompt({
+        sessionID: session.id,
+        agent: "build",
+        noReply: true,
+        parts: [{ type: "text", text: "hello sticky" }],
+      })
+      if (sticky.info.role !== "user") throw new Error("expected user message")
+      expect(sticky.info.model.modelID).toBe(ModelV2.ID.make("kimi-k2.5-free"))
+      expect(sticky.info.model.variant).toBeUndefined()
 
       const override = yield* prompt.prompt({
         sessionID: session.id,

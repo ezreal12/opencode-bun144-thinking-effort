@@ -79,8 +79,8 @@ function renderOutput(input: {
   ].join("\n")
 }
 
-// The parent's variant describes the parent's model. A subagent that pins its own model
-// carries it over only when that model publishes the same variant.
+// The parent's variant describes the parent's model. A variant is only carried to a different
+// model when that model publishes it.
 const resolveVariant = Effect.fnUntraced(function* (input: {
   candidate: string | undefined
   model: NonNullable<Agent.Info["model"]>
@@ -200,7 +200,10 @@ export const TaskTool = Tool.define(
         modelID: msg.info.modelID,
         providerID: msg.info.providerID,
       }
-      const model = next.model ?? parentModel
+      // Subagents inherit the model the user is actually running (the parent's
+      // assistant message). An agent profile's `model` is NOT used here, so a
+      // profile pinned to another model can no longer override the TUI selection.
+      const model = parentModel
       const metadata = {
         parentSessionId: ctx.sessionID,
         sessionId: nextSession.id,
@@ -226,7 +229,7 @@ export const TaskTool = Tool.define(
             providerID: model.providerID,
           },
           variant: yield* resolveVariant({
-            candidate: next.model ? (next.variant ?? parentVariant) : parentVariant,
+            candidate: next.variant ?? parentVariant,
             model,
             parent: parentModel,
           }),

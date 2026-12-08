@@ -379,7 +379,7 @@ describe("tool.task", () => {
   )
 
   it.instance(
-    "execute drops the parent variant when the subagent pins a model without that variant",
+    "execute ignores a subagent's pinned model and runs the parent's model",
     () =>
       Effect.gen(function* () {
         const { chat, assistant } = yield* seed()
@@ -415,7 +415,9 @@ describe("tool.task", () => {
             ),
           )
 
-        expect(seen?.variant).toBeUndefined()
+        // The profile's pinned model is ignored: the subagent runs the parent's model.
+        expect(seen?.model).toEqual({ providerID: assistant.providerID, modelID: assistant.modelID })
+        expect(seen?.variant).toBe(assistant.variant)
       }),
     {
       config: {
