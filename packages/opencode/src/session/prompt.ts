@@ -651,10 +651,12 @@ const layer = Layer.effect(
 
       const current = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
       const parent = current.parentID ? yield* sessions.get(current.parentID).pipe(Effect.orDie) : undefined
-      // Explicit model > the session's current model > the agent profile's pin > provider default.
+      const ownModel = yield* sessionModel(input.sessionID)
+      // A child session's first turn runs on its parent's model, so a delegator's explicit model does not override the user's model.
+      const parentModel = current.parentID && !ownModel ? yield* sessionModel(current.parentID) : undefined
+      // Parent's model (child first turn) > explicit model > the session's current model > the agent profile's pin > provider default.
       // A profile pin must not override the model the user is running in this session.
-      const model =
-        input.model ?? (yield* sessionModel(input.sessionID)) ?? ag.model ?? (yield* currentModel(input.sessionID))
+      const model = parentModel ?? input.model ?? ownModel ?? ag.model ?? (yield* currentModel(input.sessionID))
       const same = ag.model && model.providerID === ag.model.providerID && model.modelID === ag.model.modelID
       // A variant belongs to the model that produced it, so a subagent can only reuse the
       // parent's variant while it runs the same model.

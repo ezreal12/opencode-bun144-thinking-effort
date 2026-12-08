@@ -2456,7 +2456,18 @@ noLLMServer.instance(
       if (parentMessage.info.role !== "user") throw new Error("expected user message")
       expect(parentMessage.info.model.variant).toBe("xhigh")
 
+      // The child's first turn runs on the parent's model and keeps its variant.
       const child = yield* sessions.create({ parentID: parent.id })
+      const firstMessage = yield* prompt.prompt({
+        sessionID: child.id,
+        agent: "build",
+        noReply: true,
+        parts: [{ type: "text", text: "child first" }],
+      })
+      if (firstMessage.info.role !== "user") throw new Error("expected user message")
+      expect(firstMessage.info.model.variant).toBe("xhigh")
+
+      // A later explicit choice of another model drops the parent's variant.
       const childMessage = yield* prompt.prompt({
         sessionID: child.id,
         agent: "build",
@@ -2465,6 +2476,7 @@ noLLMServer.instance(
         parts: [{ type: "text", text: "child" }],
       })
       if (childMessage.info.role !== "user") throw new Error("expected user message")
+      expect(childMessage.info.model.modelID).toBe(ModelV2.ID.make("other-model"))
       expect(childMessage.info.model.variant).toBeUndefined()
     }),
   {
@@ -2483,6 +2495,70 @@ noLLMServer.instance(
               ...cfg.provider.test.models["test-model"],
               id: "other-model",
               variants: { xhigh: {}, high: {} },
+            },
+          },
+        },
+      },
+    },
+  },
+)
+
+noLLMServer.instance(
+  "child first turn runs on the parent model, later explicit model wins",
+  () =>
+    Effect.gen(function* () {
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const other = { providerID: ProviderV2.ID.make("test"), modelID: ModelV2.ID.make("other-model") }
+      const parent = yield* sessions.create({})
+
+      const parentMessage = yield* prompt.prompt({
+        sessionID: parent.id,
+        agent: "build",
+        model: ref,
+        noReply: true,
+        parts: [{ type: "text", text: "parent" }],
+      })
+      if (parentMessage.info.role !== "user") throw new Error("expected user message")
+      expect(parentMessage.info.model.modelID).toBe(ref.modelID)
+
+      // A delegator's explicit model (B) must not override the parent's model (A) on the child's first turn.
+      const child = yield* sessions.create({ parentID: parent.id })
+      const firstMessage = yield* prompt.prompt({
+        sessionID: child.id,
+        agent: "build",
+        model: other,
+        noReply: true,
+        parts: [{ type: "text", text: "child first" }],
+      })
+      if (firstMessage.info.role !== "user") throw new Error("expected user message")
+      expect(firstMessage.info.model.providerID).toBe(ref.providerID)
+      expect(firstMessage.info.model.modelID).toBe(ref.modelID)
+
+      // After the first turn the child has its own model, so a later explicit choice wins.
+      const secondMessage = yield* prompt.prompt({
+        sessionID: child.id,
+        agent: "build",
+        model: other,
+        noReply: true,
+        parts: [{ type: "text", text: "child second" }],
+      })
+      if (secondMessage.info.role !== "user") throw new Error("expected user message")
+      expect(secondMessage.info.model.providerID).toBe(other.providerID)
+      expect(secondMessage.info.model.modelID).toBe(other.modelID)
+    }),
+  {
+    config: {
+      ...cfg,
+      provider: {
+        ...cfg.provider,
+        test: {
+          ...cfg.provider.test,
+          models: {
+            "test-model": cfg.provider.test.models["test-model"],
+            "other-model": {
+              ...cfg.provider.test.models["test-model"],
+              id: "other-model",
             },
           },
         },
