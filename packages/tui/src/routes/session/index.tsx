@@ -41,6 +41,8 @@ import { Locale } from "../../util/locale"
 import { webSearchProviderLabel } from "../../util/tool-display"
 import { Dynamic, useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid"
 import { useSDK } from "../../context/sdk"
+import { usePermission } from "../../context/permission"
+import { markAutoApprove, rootSession } from "../../util/auto-approve"
 import { useEditorContext } from "../../context/editor"
 import { openEditor } from "../../editor"
 import { useDialog } from "../../ui/dialog"
@@ -195,6 +197,25 @@ export function Session() {
     const current = session()
     return current ? { directory: current.directory, workspaceID: current.workspaceID } : undefined
   })
+
+  const permissionMode = usePermission()
+  const autoSDK = useSDK()
+  const rootID = createMemo(() => rootSession((id) => sync.session.get(id), route.sessionID)?.id)
+  createEffect(() => {
+    const id = rootID()
+    if (id && permissionMode.mode === "auto") permissionMode.watch(id)
+  })
+  // Switching auto mode on or off is recorded on the session being shown.
+  createEffect(
+    on(
+      () => permissionMode.mode,
+      (mode) => {
+        const id = rootID()
+        if (id) void markAutoApprove(autoSDK, sync.session.get(id), mode === "auto")
+      },
+      { defer: true },
+    ),
+  )
 
   createEffect(() => {
     const title = Locale.truncate(session()?.title ?? "", 50)

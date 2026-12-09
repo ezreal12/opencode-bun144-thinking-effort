@@ -1,7 +1,11 @@
 import { FSUtil } from "@opencode-ai/core/fs-util"
+import { Global } from "@opencode-ai/core/global"
 import { Effect, Stream } from "effect"
 import { HttpBody, HttpClient, HttpClientRequest, HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
+import { mkdir, writeFile } from "node:fs/promises"
+import os from "node:os"
+import nodePath from "node:path"
 import { ProxyUtil } from "../proxy-util"
 
 let embeddedUIPromise: Promise<Record<string, string> | null> | undefined
@@ -75,6 +79,53 @@ export function serveEmbeddedUIEffect(
   )
 }
 
+const CONSOLE_PREFIX = "/console/"
+const CONSOLE_UPLOAD_LIMIT = 20 * 1024 * 1024
+
+const consoleDirectory = () =>
+  nodePath.resolve(process.env.OPENCODE_CONSOLE_DIR || nodePath.join(Global.Path.config, "console"))
+
+// The web console: static files from <config>/console, behind the same auth as the API.
+function serveConsoleEffect(requestPath: string, fs: FSUtil.Interface) {
+  const root = consoleDirectory()
+  const file = nodePath.resolve(root, requestPath.slice(CONSOLE_PREFIX.length) || "index.html")
+  if (!file.startsWith(root + nodePath.sep)) return Effect.succeed(notFound())
+  return fs.readFile(file).pipe(
+    Effect.map((body) =>
+      HttpServerResponse.raw(body, {
+        headers: new Headers({
+          "content-type": FSUtil.mimeType(file),
+          "content-security-policy": DEFAULT_CSP,
+          "cache-control": "no-store",
+        }),
+      }),
+    ),
+    Effect.catch(() => Effect.succeed(notFound())),
+  )
+}
+
+// Saves a file the browser attached, so the TUI can take its path like any pasted local file.
+// The custom header forces a CORS preflight, so another site cannot post here.
+function consoleUploadEffect(request: HttpServerRequest.HttpServerRequest) {
+  return Effect.gen(function* () {
+    if (request.headers["x-opencode-console"] !== "1")
+      return HttpServerResponse.jsonUnsafe({ error: "Forbidden" }, { status: 403 })
+    if (Number(request.headers["content-length"] ?? 0) > CONSOLE_UPLOAD_LIMIT)
+      return HttpServerResponse.jsonUnsafe({ error: "File too large" }, { status: 413 })
+    const name = new URL(request.url, "http://localhost").searchParams.get("name") ?? "upload"
+    const body = new Uint8Array(yield* request.arrayBuffer)
+    if (body.byteLength > CONSOLE_UPLOAD_LIMIT)
+      return HttpServerResponse.jsonUnsafe({ error: "File too large" }, { status: 413 })
+    const directory = nodePath.join(os.tmpdir(), "opencode-console", randomUUID().slice(0, 8))
+    const file = nodePath.join(directory, nodePath.basename(name).replace(/[^\p{L}\p{N}._-]/gu, "_") || "upload")
+    yield* Effect.promise(async () => {
+      await mkdir(directory, { recursive: true })
+      await writeFile(file, body)
+    })
+    return HttpServerResponse.jsonUnsafe({ path: file })
+  })
+}
+
 export function serveUIEffect(
   request: HttpServerRequest.HttpServerRequest,
   services: { fs: FSUtil.Interface; client: HttpClient.HttpClient; disableEmbeddedWebUi: boolean },
@@ -82,6 +133,11 @@ export function serveUIEffect(
   return Effect.gen(function* () {
     const embeddedWebUI = yield* Effect.promise(() => embeddedUI(services.disableEmbeddedWebUi))
     const path = new URL(request.url, "http://localhost").pathname
+
+    if (path === "/console")
+      return HttpServerResponse.empty({ status: 302, headers: { location: CONSOLE_PREFIX } })
+    if (path === CONSOLE_PREFIX + "upload" && request.method === "POST") return yield* consoleUploadEffect(request)
+    if (path.startsWith(CONSOLE_PREFIX)) return yield* serveConsoleEffect(path, services.fs)
 
     if (embeddedWebUI) return yield* serveEmbeddedUIEffect(path, services.fs, embeddedWebUI)
 

@@ -23,6 +23,7 @@ import type {
 import { createStore, produce, reconcile } from "solid-js/store"
 import { useProject } from "./project"
 import { useEvent } from "./event"
+import { rootSession } from "../util/auto-approve"
 import { useSDK } from "./sdk"
 import { useTuiStartup } from "./runtime"
 import { createSimpleContext } from "./helper"
@@ -195,7 +196,8 @@ export const {
 
         case "permission.asked": {
           const request = event.properties
-          if (permission.mode === "auto") {
+          const root = rootSession((id) => store.session.find((item) => item.id === id), request.sessionID)
+          if (permission.mode === "auto" && permission.watching(root?.id ?? request.sessionID)) {
             void sdk.client.permission.reply({
               requestID: request.id,
               reply: "once",

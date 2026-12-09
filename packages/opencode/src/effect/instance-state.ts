@@ -1,4 +1,4 @@
-import { Effect, ScopedCache, Scope } from "effect"
+import { Cause, Effect, ScopedCache, Scope } from "effect"
 import type { InstanceContext } from "@/project/instance-context"
 import { InstanceRef, WorkspaceRef } from "./instance-ref"
 import { registerDisposer } from "./instance-registry"
@@ -27,12 +27,14 @@ export const make = <A, E = never, R = never>(
   init: (ctx: InstanceContext) => Effect.Effect<A, E, R | Scope.Scope>,
 ): Effect.Effect<InstanceState<A, E, Exclude<R, Scope.Scope>>, never, R | Scope.Scope> =>
   Effect.gen(function* () {
-    const cache = yield* ScopedCache.make<string, A, E, R>({
+    const cache: ScopedCache.ScopedCache<string, A, E, Exclude<R, Scope.Scope>> = yield* ScopedCache.make<string, A, E, R>({
       capacity: Number.POSITIVE_INFINITY,
-      lookup: () =>
+      // ScopedCache keeps failed exits, interrupts included. A load that one caller
+      // cancelled must not stay cached, or the directory fails until restart.
+      lookup: (key: string) =>
         Effect.gen(function* () {
           return yield* init(yield* context)
-        }),
+        }).pipe(Effect.onInterrupt(() => ScopedCache.invalidate(cache, key))),
     })
 
     const off = registerDisposer((directory) => Effect.runPromise(ScopedCache.invalidate(cache, directory)))
@@ -44,9 +46,20 @@ export const make = <A, E = never, R = never>(
     }
   })
 
+// A caller that was only waiting on a load another caller cancelled loads again.
+// Bounded, because a closed cache answers every get with an interrupt.
+const load = <A, E, R>(self: InstanceState<A, E, R>, key: string, retries: number): Effect.Effect<A, E, R> =>
+  ScopedCache.get(self.cache, key).pipe(
+    Effect.catchCause((cause) =>
+      retries > 0 && Cause.hasInterruptsOnly(cause)
+        ? Effect.yieldNow.pipe(Effect.andThen(Effect.suspend(() => load(self, key, retries - 1))))
+        : Effect.failCause(cause),
+    ),
+  )
+
 export const get = <A, E, R>(self: InstanceState<A, E, R>) =>
   Effect.gen(function* () {
-    return yield* ScopedCache.get(self.cache, yield* directory)
+    return yield* load(self, yield* directory, 3)
   })
 
 export const use = <A, E, R, B>(self: InstanceState<A, E, R>, select: (value: A) => B) => Effect.map(get(self), select)

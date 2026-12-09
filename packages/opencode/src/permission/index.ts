@@ -6,6 +6,11 @@ import { Deferred, Effect, Layer, Context } from "effect"
 import os from "os"
 import { PermissionV1 } from "@opencode-ai/core/v1/permission"
 import { EventV2Bridge } from "@/event-v2-bridge"
+import { Database } from "@opencode-ai/core/database/database"
+import { SessionTable } from "@opencode-ai/core/session/sql"
+import { eq } from "drizzle-orm"
+import type { SessionID } from "@/session/schema"
+import { HubRole } from "@/server/hub-role"
 
 export const Event = PermissionV1.Event
 
@@ -43,6 +48,28 @@ const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const events = yield* EventV2Bridge.Service
+    const { db } = yield* Database.Service
+
+    // A TUI in auto mode marks its session. The server then answers "ask" itself, so work that
+    // outlives the screen (a hub keeps running after it closes) does not wait for a reply.
+    // The nearest mark wins, and subagent sessions inherit their parent's.
+    const autoApproved = Effect.fnUntraced(function* (sessionID: SessionID) {
+      if (!HubRole.server) return false
+      let id: SessionID | null = sessionID
+      for (let depth = 0; id && depth < 10; depth++) {
+        const row: { parent: SessionID | null; metadata: Record<string, unknown> | null } | undefined = yield* db
+          .select({ parent: SessionTable.parent_id, metadata: SessionTable.metadata })
+          .from(SessionTable)
+          .where(eq(SessionTable.id, id))
+          .get()
+          .pipe(Effect.orDie)
+        if (!row) return false
+        if (typeof row.metadata?.autoApprove === "boolean") return row.metadata.autoApprove
+        id = row.parent
+      }
+      return false
+    })
+
     const state = yield* InstanceState.make<State>(
       Effect.fn("Permission.state")(function* (ctx) {
         void ctx
@@ -82,6 +109,7 @@ const layer = Layer.effect(
       }
 
       if (!needsAsk) return
+      if (yield* autoApproved(request.sessionID)) return
 
       const id = request.id ?? PermissionV1.ID.ascending()
       const info: PermissionV1.Request = {
@@ -218,6 +246,6 @@ export function visibleTools<T>(tools: Record<string, T>, ruleset: PermissionV1.
   return Object.fromEntries(Object.entries(tools).filter(([name]) => !hidden.has(name)))
 }
 
-export const node = LayerNode.make({ service: Service, layer: layer, deps: [EventV2Bridge.node] })
+export const node = LayerNode.make({ service: Service, layer: layer, deps: [EventV2Bridge.node, Database.node] })
 
 export * as Permission from "."

@@ -11,7 +11,16 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
     const [store, setStore] = createStore<{ mode: PermissionMode }>({
       mode: args.auto ? "auto" : "normal",
     })
+    // Sessions this screen has shown in auto mode. Only their requests are answered here:
+    // a hub sends the events of every project to every screen.
+    const watched = new Set<string>()
     return {
+      watch(sessionID: string) {
+        watched.add(sessionID)
+      },
+      watching(sessionID: string) {
+        return watched.has(sessionID)
+      },
       get mode() {
         return store.mode
       },

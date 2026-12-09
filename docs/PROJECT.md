@@ -514,3 +514,58 @@ v2 로 갈 때는 새 파일에서 다시 확인해야 한다.
 기록됐다.
 
 전역 설치본은 `1.19.3+minimax.1` → `1.19.3+minimax.2` 로 갱신했다.
+
+## 15. 허브 모드와 웹 콘솔 (2026-12-09) — `1.19.4+minimax.1` → `1.19.4+minimax.2`
+
+### 15.1 버전 표기
+
+| 항목 | 값 |
+|---|---|
+| 이전 | `1.19.4+minimax.1` |
+| 이후 | `1.19.4+minimax.2` |
+| 기준 | upstream v1.19.4 (`148842ef7c`), 내장 Bun 1.4.4 |
+| 표기 방법 | 소스에는 버전 문자열이 없다. 빌드할 때 `OPENCODE_CHANNEL=minimax OPENCODE_VERSION=1.19.4+minimax.2 bun run build --single` 로 주입한다 (`packages/script/src/index.ts`) |
+| 확인 | `opencode --version` → `1.19.4+minimax.2` |
+
+`.1` 에는 §14 계열(서브에이전트 모델·variant 상속) 수정이 들어 있다. `.2` 는 그 위에
+아래 허브 모드를 더한 것이다.
+
+### 15.2 왜 바꿨나
+
+goal 을 지정한 뒤 이어하기 메시지가 TUI 밖의 다른 서버(`localhost:4096`)에서 실행되어
+혼동이 생겼다. 세션을 하나의 서버가 전부 실행하고, 터미널 TUI 와 브라우저 화면은 그
+서버를 보는 화면이 되도록 바꿨다.
+
+### 15.3 변경 내용
+
+| 파일 | 내용 |
+|---|---|
+| `packages/opencode/src/cli/tui/hub.ts` (신규) | 허브 포트 결정(`<config>/hub.json`), 허브가 없으면 백그라운드 `opencode serve` 를 띄워 연결한다. `OPENCODE_SERVER_PASSWORD` 가 없으면 거절한다. `OPENCODE_HUB=off\|<port>` 로 끄거나 포트를 지정한다 |
+| `packages/opencode/src/cli/cmd/tui.ts` | `--port`/`--hostname`/mdns 가 없으면 허브를 쓴다 |
+| `packages/opencode/src/cli/cmd/serve.ts` | `OPENCODE_HUB_SERVER=1` 이면 허브 서버로 동작한다. `HubRole.server=true` 로 두고 실제 포트를 `OPENCODE_HUB` 에 기록한다 |
+| `packages/opencode/src/server/hub-role.ts` (신규) | 프로세스가 허브 서버인지 나타내는 플래그 |
+| `packages/opencode/src/server/shared/ui.ts` | `/console/` 정적 파일과 `/console/upload` 를 제공한다 |
+| `packages/opencode/src/permission/index.ts` | 루트 세션 `metadata.autoApprove` 를 서버가 읽어 자동 승인한다. 허브 서버에서만 켜진다 |
+| `packages/opencode/src/server/routes/instance/httpapi/server.ts`, `packages/server/src/cors.ts` | 허브 서버에서만 다른 출처(Origin) 의 쓰기 요청을 403 으로 막는다 (`isForeignWrite`) |
+| `packages/tui/src/context/permission.tsx`, `context/sync.tsx`, `util/auto-approve.ts` (신규) | `--auto` TUI 는 자기가 보거나 보낸 세션의 권한만 답한다 |
+| `packages/tui/src/component/prompt/index.tsx`, `routes/session/index.tsx` | 전송 전에 자동 승인 표시와 감시 등록을 한다 |
+| `packages/opencode/src/effect/instance-state.ts` | 로딩이 중단된 인스턴스 상태가 캐시에 남던 문제 수정 |
+
+### 15.4 테스트
+
+| 파일 | 내용 |
+|---|---|
+| `packages/opencode/test/permission/auto.test.ts` (신규) | 자동 승인은 허브 서버에서만, 부모 체인을 따라 적용된다 |
+| `packages/opencode/test/server/foreign-write.test.ts` (신규) | 다른 출처 쓰기 차단 판정 |
+| `packages/opencode/test/effect/instance-state.test.ts` | 중단된 로딩 케이스 추가 |
+| `packages/tui/test/runtime.test.tsx` | Windows 경로 구분자를 가정하지 않도록 수정 |
+
+결과: TUI 232/232, 서버 403/403 통과.
+
+### 15.5 알려진 제약
+
+- 허브가 아닌 평범한 `--auto` 에서 루트 세션을 찾지 못하면 기존 동작으로 되돌아간다.
+- `markAutoApprove` 는 세션 metadata 객체를 통째로 바꾼다.
+- 허브 서버가 `HubRole.server` 를 설정하기 전의 아주 짧은 구간은 쓰기 가드가 꺼져 있다. 비밀번호가 필수라 외부에서 악용할 수 없다.
+- 허브 모드에서는 TUI 자체 업데이트(`Update OpenCode`)가 꺼진다. 바이너리 교체는 배포 스크립트가 맡는다.
+- 설정 저장소 `opencode-config` 의 `web-console/` 이 브라우저 화면을 제공한다. 설명은 그 저장소의 `docs/16-web-console.md`.

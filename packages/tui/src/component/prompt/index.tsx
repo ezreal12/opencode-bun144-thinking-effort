@@ -14,6 +14,8 @@ import { registerOpencodeSpinner } from "../register-spinner"
 import path from "path"
 import { fileURLToPath } from "url"
 import { useLocal } from "../../context/local"
+import { markAutoApprove, rootSession } from "../../util/auto-approve"
+import type { Session } from "@opencode-ai/sdk/v2"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { tint, useTheme } from "../../context/theme"
 import { EmptyBorder, SplitBorder } from "../../ui/border"
@@ -1048,6 +1050,7 @@ export function Prompt(props: PromptProps) {
 
     const variant = local.model.variant.current()
     let sessionID = props.sessionID
+    let created: Session | undefined
     let finishMoveProgress = false
     if (sessionID == null) {
       const selectedWorkspace = workspace.selection()
@@ -1081,7 +1084,13 @@ export function Prompt(props: PromptProps) {
       }
 
       sessionID = res.data.id
+      created = res.data
     }
+
+    // Sending from an auto-mode screen puts the session in auto mode before the work starts.
+    const target = rootSession((id) => sync.session.get(id), sessionID) ?? created
+    if (local.permission.mode === "auto") local.permission.watch(target?.id ?? sessionID)
+    await markAutoApprove(sdk, target, local.permission.mode === "auto")
 
     const inputText = expandTrackedPastedText(
       store.prompt.input,

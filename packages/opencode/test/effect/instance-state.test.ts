@@ -390,3 +390,55 @@ it.live("InstanceState survives deferred resume outside ALS when InstanceRef is 
     }).pipe(Effect.provide(Test.layer))
   }),
 )
+
+it.live("InstanceState does not keep an interrupted load", () =>
+  Effect.gen(function* () {
+    const dir = yield* tmpdirScoped()
+    const started = yield* Deferred.make<void>()
+    let n = 0
+    const state = yield* InstanceState.make(() =>
+      Effect.gen(function* () {
+        n++
+        if (n === 1) {
+          yield* Deferred.succeed(started, undefined)
+          yield* Effect.never
+        }
+        return { n }
+      }),
+    )
+
+    const first = yield* access(state, dir).pipe(Effect.forkScoped)
+    yield* Deferred.await(started)
+    yield* Fiber.interrupt(first)
+
+    const second = yield* access(state, dir).pipe(Effect.exit)
+    expect(Exit.isSuccess(second)).toBe(true)
+    expect(n).toBe(2)
+  }),
+)
+
+it.live("InstanceState reloads for a waiter when the loading caller is interrupted", () =>
+  Effect.gen(function* () {
+    const dir = yield* tmpdirScoped()
+    const started = yield* Deferred.make<void>()
+    let n = 0
+    const state = yield* InstanceState.make(() =>
+      Effect.gen(function* () {
+        n++
+        if (n === 1) {
+          yield* Deferred.succeed(started, undefined)
+          yield* Effect.never
+        }
+        return { n }
+      }),
+    )
+
+    const first = yield* access(state, dir).pipe(Effect.forkScoped)
+    yield* Deferred.await(started)
+    const waiter = yield* access(state, dir).pipe(Effect.forkScoped)
+    yield* Effect.sleep("50 millis")
+    yield* Fiber.interrupt(first)
+
+    expect(yield* Fiber.join(waiter)).toEqual({ n: 2 })
+  }),
+)
