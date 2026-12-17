@@ -86,6 +86,13 @@ export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handl
       return true
     })
 
+    const reload = Effect.fn("GlobalHttpApi.reload")(function* () {
+      yield* Effect.logInfo("reloading config and instances")
+      yield* config.invalidate()
+      yield* disposeAllInstancesAndEmitGlobalDisposed({ swallowErrors: true })
+      return true
+    })
+
     const upgrade = Effect.fn("GlobalHttpApi.upgrade")(function* (ctx: { payload: typeof GlobalUpgradeInput.Type }) {
       const method = yield* installation.method()
       if (method === "unknown") {
@@ -121,6 +128,7 @@ export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handl
       .handle("configGet", configGet)
       .handle("configUpdate", configUpdate)
       .handle("dispose", dispose)
+      .handle("reload", reload)
       .handle("upgrade", upgrade)
   }),
 )

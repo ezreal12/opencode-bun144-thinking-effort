@@ -569,3 +569,36 @@ goal 을 지정한 뒤 이어하기 메시지가 TUI 밖의 다른 서버(`local
 - 허브 서버가 `HubRole.server` 를 설정하기 전의 아주 짧은 구간은 쓰기 가드가 꺼져 있다. 비밀번호가 필수라 외부에서 악용할 수 없다.
 - 허브 모드에서는 TUI 자체 업데이트(`Update OpenCode`)가 꺼진다. 바이너리 교체는 배포 스크립트가 맡는다.
 - 설정 저장소 `opencode-config` 의 `web-console/` 이 브라우저 화면을 제공한다. 설명은 그 저장소의 `docs/16-web-console.md`.
+
+
+## 16. 허브 파일 감시 (2026-12-17) — `1.19.4+minimax.2` 유지
+
+### 16.1 동작
+
+허브는 장기 실행 `opencode serve` 프로세스라 전역 설정과 인스턴스 캐시(설정·스킬·agent·command·instruction)가 디스크 변경을 즉시 보지 못한다.
+허브 역할(`HubRole.server`) 프로세스에만 파일 감시를 건다.
+
+- `packages/opencode/src/server/hub-watch.ts` (신규): `fs.watch` 로 아래 경로를 감시하고 지문(SHA-256 / mtime+size)이 실제로 바뀐 경우에만 `POST /global/reload` 를 호출한다.
+  - 전역 설정 파일: `~/.config/opencode/{opencode.jsonc,opencode.json,config.json,AGENTS.md}`, `~/.omo/omo.jsonc`
+  - 디렉터리(recursive): `~/.config/opencode/{skills,skill,agents,commands,instructions,.opencode}`, `~/.claude/skills`, `~/.agents/skills`, `~/.omo/rules`, `~/.opencode/{skills,skill}`
+  - 디바운스 400ms, 최소 재실행 간격 1초, `node_modules`/`.git` 제외, Windows 의 읽기(last-access) 이벤트는 지문 비교로 무시
+- `packages/opencode/src/server/routes/instance/httpapi/groups/global.ts`: `POST /global/reload` 정의
+- `packages/opencode/src/server/routes/instance/httpapi/handlers/global.ts`: 서버 그래프 안에서 `config.invalidate()` + `disposeAllInstancesAndEmitGlobalDisposed({ swallowErrors: true })` 실행. 인스턴스 dispose 는 `server.instance.disposed` 를 발생시키고 TUI 는 `bootstrap()` 으로 설정·agent·command 목록을 다시 받는다
+- `packages/opencode/src/cli/cmd/serve.ts`: 허브 분기에서 `startHubWatch(server.port)` 호출
+
+### 16.2 검증 (2026-12-17)
+
+| 대상 | 결과 |
+|---|---|
+| `bun run --cwd packages/opencode typecheck` | exit 0 |
+| `bun run --cwd packages/opencode build --single` | exit 0, smoke test `1.19.4+minimax.2` |
+| 임시 허브(4311) | 스킬 추가·수정·삭제 반영, `opencode.jsonc` `compaction.reserved` 10000→10001→10000 반영, 허브 PID 유지 |
+| 메인 허브(4310) | 스킬 추가·수정·삭제 및 `opencode.jsonc` 변경 반영, `samePid: true`, health 정상 |
+
+메인 허브처럼 여러 프로젝트 인스턴스가 캐시된 상태에서는 전체 인스턴스 dispose 비용 때문에 반영에 수 초~수십 초가 걸릴 수 있다.
+
+### 16.3 알려진 제약
+
+- 전역 config 디렉터리와 전역 스킬 루트만 감시한다. 각 프로젝트의 `opencode.jsonc` 나 프로젝트 `.opencode/` 변경은 해당 프로젝트 전용 감시가 없으면 반영되지 않는다.
+- 플러그인 JS 파일 내용 변경은 모듈 로더 캐시 때문에 프로세스 재시작이 필요할 수 있다.
+- `spawn` 으로 실행된 `opencode serve` 자식 프로세스는 허브로 취급하지 않는다(`OPENCODE_HUB_SERVER` 는 부모에서 제거한다).

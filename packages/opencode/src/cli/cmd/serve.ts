@@ -27,6 +27,8 @@ export const ServeCommand = effectCmd({
       // server, run by this same binary.
       process.env.OPENCODE_HUB = String(server.port)
       process.env.PATH = path.dirname(process.execPath) + path.delimiter + (process.env.PATH ?? "")
+      const { startHubWatch } = yield* Effect.promise(() => import("../../server/hub-watch"))
+      startHubWatch(server.port)
     }
     console.log(`opencode server listening on http://${server.hostname}:${server.port}`)
 
