@@ -32,6 +32,7 @@ import { useArgs } from "./args"
 import { batch, onMount } from "solid-js"
 import path from "path"
 import { useKV } from "./kv"
+import { TuiLog, errorFields } from "../util/log"
 import { usePermission } from "./permission"
 
 const emptyConsoleState: ConsoleState = {
@@ -174,8 +175,28 @@ export const {
         .then((x) => (x.data ?? []).toSorted((a, b) => a.id.localeCompare(b.id)))
     }
 
+    // Events published while the stream was down are lost, so every reconnect re-fetches what
+    // this TUI already shows. The first server.connected is the initial connection.
+    let streamConnections = 0
+    function resyncAfterReconnect() {
+      const sessions = [...fullSyncedSessions]
+      TuiLog.info("tui resync after reconnect", { connection: streamConnections, sessions: sessions.length })
+      void bootstrap({ fatal: false }).catch(() => {
+        // bootstrap already logged the failure; the next reconnect retries.
+      })
+      for (const sessionID of sessions) {
+        fullSyncedSessions.delete(sessionID)
+        // session.sync logs its own failure.
+        void result.session.sync(sessionID).catch(() => undefined)
+      }
+    }
+
     event.subscribe((event, { directory, workspace }) => {
       switch (event.type) {
+        case "server.connected":
+          streamConnections += 1
+          if (streamConnections > 1) resyncAfterReconnect()
+          break
         case "server.instance.disposed":
           void bootstrap()
           break
@@ -455,6 +476,8 @@ export const {
 
     async function bootstrap(input: { fatal?: boolean } = {}) {
       const fatal = input.fatal ?? true
+      const started = Date.now()
+      TuiLog.info("tui bootstrap started", { fatal })
       const workspace = project.workspace.current()
       const projectPromise = project.sync()
       const sessionListPromise = projectPromise.then(() => listSessions())
@@ -540,9 +563,11 @@ export const {
             project.workspace.sync(),
           ]).then(() => {
             setStore("status", "complete")
+            TuiLog.info("tui bootstrap complete", { durationMs: Date.now() - started })
           })
         })
         .catch(async (e) => {
+          TuiLog.error("tui bootstrap failed", { fatal, durationMs: Date.now() - started, ...errorFields(e) })
           console.error("tui bootstrap failed", {
             error: e instanceof Error ? e.message : String(e),
             name: e instanceof Error ? e.name : undefined,
@@ -668,6 +693,7 @@ export const {
             hydratingSessions.delete(sessionID)
           })
           syncingSessions.set(sessionID, task)
+          task.catch((error) => TuiLog.warn("tui session sync failed", { sessionID, ...errorFields(error) }))
           return task
         },
       },
