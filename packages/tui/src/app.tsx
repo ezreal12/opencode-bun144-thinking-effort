@@ -9,6 +9,8 @@ import { ClipboardProvider, useClipboard } from "./context/clipboard"
 import { ExitProvider, useExit } from "./context/exit"
 import { EpilogueProvider } from "./context/epilogue"
 import * as Selection from "./util/selection"
+import { TuiLog, errorFields } from "./util/log"
+import { inspect } from "node:util"
 import { createCliRenderer, MouseButton } from "@opentui/core"
 import { RouteProvider, useRoute } from "./context/route"
 import {
@@ -198,6 +200,16 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
           }),
       )
       win32DisableProcessedInput()
+      TuiLog.info("tui started", {
+        pid: process.pid,
+        version: InstallationVersion,
+        url: input.url,
+        directory: input.directory,
+        transport: input.events ? "worker" : "sse",
+        continue: input.args.continue === true,
+        sessionID: input.args.sessionID,
+      })
+      yield* Effect.acquireRelease(Effect.sync(installErrorLogging), (uninstall) => Effect.sync(uninstall))
       const keymap = createDefaultOpenTuiKeymap(renderer)
       yield* Effect.acquireRelease(
         Effect.sync(() => registerOpencodeKeymap(keymap, renderer, input.config)),
@@ -238,7 +250,12 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
               }}
             >
               <EpilogueProvider set={(value) => (exit.epilogue = value)}>
-                <ErrorBoundary fallback={(error, reset) => <ErrorComponent error={error} reset={reset} mode={mode} />}>
+                <ErrorBoundary
+                  fallback={(error, reset) => {
+                    TuiLog.error("tui render error", errorFields(error))
+                    return <ErrorComponent error={error} reset={reset} mode={mode} />
+                  }}
+                >
                   <TuiPathsProvider
                     value={{
                       cwd: process.cwd(),
@@ -344,6 +361,10 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
   )
   yield* Effect.sync(() => {
     win32FlushInputBuffer()
+    TuiLog.info("tui exited", {
+      pid: process.pid,
+      ...(result.reason === undefined ? { reason: "normal" } : errorFields(result.reason)),
+    })
     if (result.reason !== undefined) {
       process.stderr.write((cliErrorMessage(result.reason) ?? errorFormat(result.reason)) + "\n")
       process.exitCode = 1
@@ -351,6 +372,44 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
     if (result.epilogue) process.stdout.write(result.epilogue + "\n")
   })
 })
+
+// Mirrors uncaught errors and console.error/warn into opencode.log. opentui already keeps the
+// process alive on uncaught exceptions but only prints them to its own console overlay.
+function installErrorLogging() {
+  const onUncaught = (error: unknown) => TuiLog.error("tui uncaught exception", errorFields(error))
+  const onRejection = (reason: unknown) => TuiLog.error("tui unhandled rejection", errorFields(reason))
+  process.on("uncaughtException", onUncaught)
+  process.on("unhandledRejection", onRejection)
+
+  const original = { error: console.error, warn: console.warn }
+  let mirroring = false
+  const mirror =
+    (level: "error" | "warn") =>
+    (...args: unknown[]) => {
+      original[level].apply(console, args)
+      if (mirroring) return
+      mirroring = true
+      try {
+        const text = args
+          .map((arg) => (typeof arg === "string" ? arg : inspect(arg, { depth: 3, breakLength: Infinity })))
+          .join(" ")
+          .slice(0, 4000)
+        const error = args.find((arg) => arg instanceof Error)
+        TuiLog[level](`tui console.${level}`, { text, ...(error ? errorFields(error) : {}) })
+      } finally {
+        mirroring = false
+      }
+    }
+  console.error = mirror("error")
+  console.warn = mirror("warn")
+
+  return () => {
+    process.off("uncaughtException", onUncaught)
+    process.off("unhandledRejection", onRejection)
+    console.error = original.error
+    console.warn = original.warn
+  }
+}
 
 function App(props: { onSnapshot?: () => Promise<string[]>; pluginHost: TuiPluginHost }) {
   const startup = useTuiStartup()
