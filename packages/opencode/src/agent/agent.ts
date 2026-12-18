@@ -98,11 +98,11 @@ const layer = Layer.effect(
     const state = yield* InstanceState.make<State>(
       Effect.fn("Agent.state")(function* (ctx) {
         // Plugins add agents and set default_agent by mutating the config in their config hook.
-        // This registry is cached per directory, so a read that runs before the hooks (a request
-        // racing an instance reload) would cache a registry without plugin agents until the next
-        // reload. InstanceBootstrap initializes plugins first; make the registry wait as well.
-        yield* plugin.init()
-        const cfg = yield* config.get()
+        // This registry is cached per directory, so it must be built from the exact object the
+        // hooks mutated: a read that runs before the hooks, or a request that straddles an
+        // instance reload and gets a newer, unmutated config from config.get(), would build a
+        // registry without plugin agents (`default agent "X" not found`).
+        const cfg = (yield* plugin.config()) ?? (yield* config.get())
         const skillDirs = yield* skill.dirs()
         const referenceDirs = Object.keys(cfg.references ?? cfg.reference ?? {}).length
           ? yield* Effect.gen(function* () {
