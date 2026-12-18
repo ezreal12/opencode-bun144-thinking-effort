@@ -348,6 +348,7 @@ function plugin(ready: Deferred.Deferred<void>) {
     },
     list: () => Effect.succeed([]),
     init: () => Effect.void,
+    config: () => Effect.succeed(undefined),
   })
 }
 
@@ -362,6 +363,7 @@ function autocontinue(enabled: boolean) {
     },
     list: () => Effect.succeed([]),
     init: () => Effect.void,
+    config: () => Effect.succeed(undefined),
   })
 }
 
@@ -376,6 +378,7 @@ function compactionContext(context: string) {
     },
     list: () => Effect.succeed([]),
     init: () => Effect.void,
+    config: () => Effect.succeed(undefined),
   })
 }
 

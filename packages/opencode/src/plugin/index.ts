@@ -34,8 +34,12 @@ import { RuntimeFlags } from "@/effect/runtime-flags"
 import { EventV2Bridge } from "@/event-v2-bridge"
 import { InstallationChannel } from "@opencode-ai/core/installation/version"
 
+type ConfigInfo = Effect.Success<ReturnType<Config.Interface["get"]>>
+
 type State = {
   hooks: Hooks[]
+  // The config object passed to the plugins' config hooks, after they mutated it.
+  config: ConfigInfo
 }
 
 // Hook names that follow the (input, output) => Promise<void> trigger pattern
@@ -55,6 +59,13 @@ export interface Interface {
   ) => Effect.Effect<Output>
   readonly list: () => Effect.Effect<Hooks[]>
   readonly init: () => Effect.Effect<void>
+  /**
+   * The config the plugins' config hooks ran on, with their changes (agents, commands,
+   * default_agent). Config.get() can return a newer, unmutated object when the instance is
+   * disposed while a caller waits, so code that derives state from plugin changes reads this.
+   * Undefined when no plugin config exists (test doubles); callers then use Config.get().
+   */
+  readonly config: () => Effect.Effect<ConfigInfo | undefined>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Plugin") {}
@@ -277,7 +288,7 @@ const layer = Layer.effect(
           ),
         )
 
-        return { hooks }
+        return { hooks, config: cfg }
       }),
     )
 
@@ -305,7 +316,11 @@ const layer = Layer.effect(
       yield* InstanceState.get(state)
     })
 
-    return Service.of({ trigger, list, init })
+    const pluginConfig = Effect.fn("Plugin.config")(function* () {
+      return (yield* InstanceState.get(state)).config
+    })
+
+    return Service.of({ trigger, list, init, config: pluginConfig })
   }),
 )
 
