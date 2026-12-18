@@ -7,7 +7,7 @@ import { disposeAllInstancesAndEmitGlobalDisposed } from "@/server/global-lifecy
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
 import { Effect, Queue } from "effect"
 import * as Stream from "effect/Stream"
-import { HttpServerResponse } from "effect/unstable/http"
+import { HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
 import * as Sse from "effect/unstable/encoding/Sse"
 import { RootHttpApi } from "../api"
@@ -24,7 +24,12 @@ function eventData(data: unknown): Sse.Event {
 
 function eventResponse() {
   return Effect.gen(function* () {
-    yield* Effect.logInfo("global event connected")
+    const request = yield* HttpServerRequest.HttpServerRequest
+    // TUIs identify themselves (pid, run id) so a stalled view can be matched to its stream.
+    const client = request.headers["x-opencode-client"] ?? "unknown"
+    const opened = Date.now()
+    let sent = 0
+    yield* Effect.logInfo("global event connected", { client })
     const events = Stream.callback<GlobalBusEvent>((queue) => {
       const handler = (event: GlobalBusEvent) => Queue.offerUnsafe(queue, event)
       return Effect.acquireRelease(
@@ -40,10 +45,17 @@ function eventResponse() {
     return HttpServerResponse.stream(
       Stream.make({ payload: { id: EventV2.ID.create(), type: "server.connected", properties: {} } }).pipe(
         Stream.concat(events.pipe(Stream.merge(heartbeat, { haltStrategy: "left" }))),
-        Stream.map(eventData),
+        Stream.map((event) => {
+          sent += 1
+          return eventData(event)
+        }),
         Stream.pipeThroughChannel(Sse.encode()),
         Stream.encodeText,
-        Stream.ensuring(Effect.logInfo("global event disconnected")),
+        Stream.ensuring(
+          Effect.suspend(() =>
+            Effect.logInfo("global event disconnected", { client, sent, durationMs: Date.now() - opened }),
+          ),
+        ),
       ),
       {
         contentType: "text/event-stream",
