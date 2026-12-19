@@ -15,9 +15,10 @@ import { Effect, Exit, Option, Schema, Scope } from "effect"
 import { EffectBridge } from "@/effect/bridge"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { Database } from "@opencode-ai/core/database/database"
+import { AbortCauses, type AbortCauseInput } from "@/session/abort-recovery"
 
 export interface TaskPromptOps {
-  cancel(sessionID: SessionID): Effect.Effect<void>
+  cancel(sessionID: SessionID, options?: AbortCauseInput): Effect.Effect<void>
   resolvePromptParts(template: string): Effect.Effect<SessionPrompt.PromptInput["parts"]>
   prompt(input: SessionPrompt.PromptInput): Effect.Effect<SessionV1.WithParts>
 }
@@ -319,7 +320,7 @@ export const TaskTool = Tool.define(
           }),
           notify(nextSession.id),
         ]),
-        run: runTask().pipe(Effect.onInterrupt(() => ops.cancel(nextSession.id))),
+        run: runTask().pipe(Effect.onInterrupt(() => ops.cancel(nextSession.id, AbortCauses.taskCancel()))),
       })
 
       function backgroundResult() {
@@ -345,7 +346,7 @@ export const TaskTool = Tool.define(
       }
 
       const runCancel = yield* EffectBridge.make()
-      const cancel = ops.cancel(nextSession.id)
+      const cancel = ops.cancel(nextSession.id, AbortCauses.taskCancel())
 
       function onAbort() {
         runCancel.fork(cancel)

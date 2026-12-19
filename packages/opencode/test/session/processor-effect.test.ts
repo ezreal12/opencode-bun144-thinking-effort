@@ -26,6 +26,7 @@ import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { SessionProjector } from "@opencode-ai/core/session/projector"
 import { LLMEvent } from "@opencode-ai/llm"
+import { AbortCauses, peekPending, resetSession, withSessionCause } from "../../src/session/abort-recovery"
 
 const summary = Layer.succeed(
   SessionSummary.Service,
@@ -937,6 +938,82 @@ it.live("session.processor effect tests mark pending tools as aborted on cleanup
     { config: (url) => providerCfg(url) },
   ),
 )
+
+it.live("session.processor effect tests attach abort details and queue resume on reload", () =>
+  provideTmpdirServer(
+    ({ dir, llm }) =>
+      Effect.gen(function* () {
+        const database = yield* Database.Service
+        const { processors, session, provider } = yield* boot()
+
+        yield* llm.toolHang("bash", { cmd: "pwd" })
+
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "tool reload abort")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const handle = yield* processors.create({
+          assistantMessage: msg,
+          sessionID: chat.id,
+          model: mdl,
+        })
+
+        const run = yield* handle
+          .process({
+            user: {
+              id: parent.id,
+              sessionID: chat.id,
+              role: "user",
+              time: parent.time,
+              agent: parent.agent,
+              model: { providerID: ref.providerID, modelID: ref.modelID },
+            } satisfies SessionV1.User,
+            sessionID: chat.id,
+            model: mdl,
+            agent: agent(),
+            system: [],
+            messages: [{ role: "user", content: "tool reload abort" }],
+            tools: {},
+          })
+          .pipe(Effect.forkChild)
+
+        yield* llm.wait(1)
+        yield* waitFor(
+          MessageV2.parts(msg.id).pipe(
+            Effect.map((parts) => parts.find((part): part is SessionV1.ToolPart => part.type === "tool")),
+            Effect.provideService(Database.Service, database),
+          ),
+          "timed out waiting for tool part",
+        )
+        yield* withSessionCause(chat.id, AbortCauses.reload(), Fiber.interrupt(run))
+
+        const exit = yield* Fiber.await(run)
+        expect(Exit.isFailure(exit)).toBe(true)
+        const parts = yield* MessageV2.parts(msg.id)
+        const call = parts.find((part): part is SessionV1.ToolPart => part.type === "tool")
+        expect(call?.state.status).toBe("error")
+        if (call?.state.status === "error") {
+          expect(call.state.error).toBe("Tool execution aborted")
+          expect(call.state.metadata?.interrupted).toBe(true)
+          expect(call.state.metadata?.output).toBeUndefined()
+          expect(call.state.metadata?.abort).toMatchObject({
+            version: 1,
+            code: "reload",
+            resumable: true,
+          })
+          expect(typeof call.state.metadata?.abort?.reason).toBe("string")
+          expect(typeof call.state.metadata?.abort?.token).toBe("string")
+        }
+        const pending = peekPending(chat.id)
+        expect(pending?.messageID).toBe(msg.id)
+        expect(pending?.directory).toBe(path.resolve(dir))
+        expect(pending?.token).toBe(call?.state.status === "error" ? call.state.metadata?.abort?.token : undefined)
+        resetSession(chat.id)
+      }),
+    { config: (url) => providerCfg(url) },
+  ),
+)
+
 
 it.live("session.processor effect tests record aborted errors and idle state", () =>
   provideTmpdirServer(

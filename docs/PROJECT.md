@@ -602,3 +602,45 @@ goal 을 지정한 뒤 이어하기 메시지가 TUI 밖의 다른 서버(`local
 - 전역 config 디렉터리와 전역 스킬 루트만 감시한다. 각 프로젝트의 `opencode.jsonc` 나 프로젝트 `.opencode/` 변경은 해당 프로젝트 전용 감시가 없으면 반영되지 않는다.
 - 플러그인 JS 파일 내용 변경은 모듈 로더 캐시 때문에 프로세스 재시작이 필요할 수 있다.
 - `spawn` 으로 실행된 `opencode serve` 자식 프로세스는 허브로 취급하지 않는다(`OPENCODE_HUB_SERVER` 는 부모에서 제거한다).
+
+
+## 17. Tool execution aborted 자동 복구 (2026-12-19) — `1.19.4+minimax.2` → `1.19.4+minimax.3`
+
+### 17.1 버전 갱신
+
+| 항목 | 값 |
+|---|---|
+| 이전 | `1.19.4+minimax.2` |
+| 이후 | `1.19.4+minimax.3` |
+| 빌드 | `OPENCODE_CHANNEL=minimax OPENCODE_VERSION=1.19.4+minimax.3 bun run --cwd packages/opencode build --single` |
+| 확인 | `opencode --version` = `1.19.4+minimax.3` |
+
+### 17.2 변경 내용
+
+- `packages/opencode/src/session/abort-recovery.ts` (신규): 중단 원인(`reload`, `config-update`, `user-abort`, `task-cancel`, `provider-error`, `instance-dispose`, `shutdown`, `unknown`)과 대기 중인 자동 복구 항목을 관리한다.
+- `packages/opencode/src/session/processor.ts`: cleanup 이 남은 tool part 에 `error: "Tool execution aborted"`, `metadata.interrupted: true` 를 유지하면서 `metadata.abort`(code, reason, resumable, token)를 기록한다.
+- `packages/opencode/src/session/message-v2.ts`: 중단된 tool 결과를 모델에 전달할 때 tool 이름·호출 ID·사유와 계속 진행 안내를 포함한다. 기존 부분 출력(`metadata.output`)은 보존하고 뒤에 안내를 붙인다.
+- `packages/opencode/src/session/prompt.ts`: `SessionPrompt.resume` 추가. 자식 세션이 아니고 중단 token 이 일치할 때 루프를 재개하며 세션당 최대 3회로 제한한다. resumable 중단 tool 이 있으면 finish 값과 무관하게 루프가 LLM을 호출한다.
+- `packages/opencode/src/server/global-lifecycle.ts`, `server/routes/instance/httpapi/lifecycle.ts`, handlers (`global.ts`, `config.ts`), `cli/tui/worker.ts`: 전역 reload·설정 갱신·인스턴스 dispose 이후 중단된 세션을 새 인스턴스에서 자동 재개한다. 명시적 user abort, task 자식 취소, provider 오류, 프로세스 종료는 자동 재개하지 않는다.
+- `packages/opencode/src/tool/task.ts`: 자식 세션 취소에 `task-cancel` 원인을 전달한다.
+
+### 17.3 검증
+
+| 대상 | 결과 |
+|---|---|
+| `bun run typecheck` | exit 0 |
+| `bun test --timeout 120000 test/session/processor-effect.test.ts` | 18 pass |
+| `bun test --timeout 120000 test/session/prompt.test.ts` | 52 pass, 14 skip |
+| `bun test --timeout 120000 test/session/message-v2.test.ts` | 43 pass |
+| `bun test --timeout 120000 test/tool/task.test.ts` | 26 pass |
+| `bun test --timeout 120000 test/server/httpapi-instance-context.test.ts` | 9 pass |
+| `bun test --timeout 120000 test/server/httpapi-config.test.ts` | 2 pass |
+| `bun test --timeout 120000 test/cli/run/subagent-data.test.ts` | 5 pass |
+| `bun test --timeout 120000 test/server/hub-watch.test.ts` | 9 pass |
+| `bun run --cwd packages/opencode build --single` | exit 0, smoke test `1.19.4+minimax.3` |
+
+### 17.4 알려진 제약
+
+- 명시적 user abort 와 task 자식 취소, provider 오류는 자동 재개하지 않는다. 사유와 상세 내용은 tool part 에 기록되어 사용자가 이후 이어가면 모델이 볼 수 있다.
+- 자식 세션(subagent)은 부모 task tool 결과로 처리하며 독립적으로 자동 재개하지 않는다.
+- `packages/core` 의 V2 runner 문자열 `"Tool execution interrupted"` 는 이번 변경 범위가 아니다.

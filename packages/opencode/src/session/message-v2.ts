@@ -51,6 +51,16 @@ function truncateToolOutput(text: string, maxChars?: number) {
   const omitted = text.length - maxChars
   return `${text.slice(0, maxChars)}\n[Tool output truncated for compaction: omitted ${omitted} chars]`
 }
+function abortToolNotice(tool: string, callID: string, abort: Record<string, unknown>) {
+  const reason = typeof abort.reason === "string" ? abort.reason : "the session was interrupted"
+  const code = typeof abort.code === "string" ? abort.code : undefined
+  return [
+    `Tool "${tool}" (call ${callID}) was interrupted before completion (Tool execution aborted).`,
+    `Reason: ${reason}${code ? ` [${code}]` : ""}.`,
+    "Partial side effects may exist, so check the current state before retrying.",
+    "The interruption does not mean the task is finished or impossible; continue the task appropriately instead of stopping.",
+  ].join(" ")
+}
 
 export const Event = {
   Updated: SessionV1.Event.MessageUpdated,
@@ -336,14 +346,21 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
             })
           }
           if (part.state.status === "error") {
-            const output = part.state.metadata?.interrupted === true ? part.state.metadata.output : undefined
-            if (typeof output === "string") {
+            const metadata = part.state.metadata
+            const interrupted = metadata?.interrupted === true
+            const abort =
+              interrupted && metadata?.abort && typeof metadata.abort === "object"
+                ? (metadata.abort as Record<string, unknown>)
+                : undefined
+            const partial = interrupted && typeof metadata?.output === "string" ? metadata.output : undefined
+            const notice = abort ? abortToolNotice(part.tool, part.callID, abort) : undefined
+            if (typeof partial === "string") {
               assistantMessage.parts.push({
                 type: ("tool-" + part.tool) as `tool-${string}`,
                 state: "output-available",
                 toolCallId: part.callID,
                 input: part.state.input,
-                output,
+                output: notice ? `${partial}\n\n${notice}` : partial,
                 ...(part.metadata?.providerExecuted ? { providerExecuted: true } : {}),
                 ...(differentModel ? {} : { callProviderMetadata: providerMeta(part.metadata) }),
               })
@@ -353,7 +370,7 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
                 state: "output-error",
                 toolCallId: part.callID,
                 input: part.state.input,
-                errorText: part.state.error,
+                errorText: notice ?? part.state.error,
                 ...(part.metadata?.providerExecuted ? { providerExecuted: true } : {}),
                 ...(differentModel ? {} : { callProviderMetadata: providerMeta(part.metadata) }),
               })

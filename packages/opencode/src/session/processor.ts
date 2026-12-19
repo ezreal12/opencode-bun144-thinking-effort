@@ -12,6 +12,7 @@ import { Snapshot } from "@/snapshot"
 import { Session } from "./session"
 import { LLM } from "./llm"
 import { MessageV2 } from "./message-v2"
+import { AbortCauses, consumeCause, newToken, recordPending, setSessionCause } from "./abort-recovery"
 import { isOverflow } from "./overflow"
 import { PartID } from "./schema"
 import type { SessionID } from "./schema"
@@ -588,7 +589,21 @@ const layer = Layer.effect(
           { concurrency: "unbounded" },
         )
 
-        for (const toolCallID of Object.keys(ctx.toolcalls)) {
+        const pendingToolCallIDs = Object.keys(ctx.toolcalls)
+        const cause = consumeCause(ctx.sessionID)
+        const token = cause.resumable && pendingToolCallIDs.length > 0 ? newToken() : undefined
+        const directory = ctx.assistantMessage.path?.cwd
+        if (token && directory) {
+          recordPending({
+            directory,
+            sessionID: ctx.sessionID,
+            messageID: ctx.assistantMessage.id,
+            token,
+            reason: cause.reason,
+          })
+        }
+
+        for (const toolCallID of pendingToolCallIDs) {
           const match = yield* readToolCall(toolCallID)
           if (!match) continue
           const part = match.part
@@ -600,7 +615,18 @@ const layer = Layer.effect(
               ...part.state,
               status: "error",
               error: "Tool execution aborted",
-              metadata: { ...metadata, interrupted: true },
+              metadata: {
+                ...metadata,
+                interrupted: true,
+                abort: {
+                  version: 1,
+                  code: cause.code,
+                  reason: cause.reason,
+                  resumable: cause.resumable,
+                  at: end,
+                  ...(token ? { token } : {}),
+                },
+              },
               time: { start: "time" in part.state ? part.state.time.start : end, end },
             },
           })
@@ -617,6 +643,7 @@ const layer = Layer.effect(
           error: errorMessage(e),
           stack: e instanceof Error ? e.stack : undefined,
         })
+        if (!aborted) setSessionCause(ctx.sessionID, AbortCauses.providerError(errorMessage(e)))
         const error = parse(e)
         if (SessionV1.ContextOverflowError.isInstance(error)) {
           if ((yield* config.get()).compaction?.auto === false && !ctx.assistantMessage.summary) {

@@ -1155,6 +1155,105 @@ describe("session.message-v2.toModelMessage", () => {
     ])
   })
 
+  test("includes abort details and reason in model-visible tool result", async () => {
+    const userID = "m-user"
+    const assistantID = "m-assistant"
+    const input: SessionV1.WithParts[] = [
+      {
+        info: userInfo(userID),
+        parts: [{ ...basePart(userID, "u1"), type: "text", text: "run tool" }] as SessionV1.Part[],
+      },
+      {
+        info: assistantInfo(assistantID, userID),
+        parts: [
+          {
+            ...basePart(assistantID, "a1"),
+            type: "tool",
+            callID: "call-1",
+            tool: "bash",
+            state: {
+              status: "error",
+              input: { command: "sleep 10" },
+              error: "Tool execution aborted",
+              metadata: {
+                interrupted: true,
+                abort: {
+                  version: 1,
+                  code: "reload",
+                  reason: "the server reloaded configuration or skills and interrupted running tools",
+                  resumable: true,
+                  at: 1,
+                  token: "tok-1",
+                },
+              },
+              time: { start: 0, end: 1 },
+            },
+          },
+        ] as SessionV1.Part[],
+      },
+    ]
+
+    const messages = await MessageV2.toModelMessages(input, model)
+    expect(messages).toHaveLength(3)
+    const tool = messages[2]
+    expect(tool?.role).toBe("tool")
+    const part = tool?.role === "tool" ? tool.content[0] : undefined
+    if (!part || typeof part === "string" || part.type !== "tool-result") return expect(part).toBeDefined()
+    expect(part.output.type).toBe("error-text")
+    if (part.output.type !== "error-text") return
+    expect(part.output.value).toContain("Tool execution aborted")
+    expect(part.output.value).toContain("the server reloaded configuration or skills")
+    expect(part.output.value).toContain("continue the task")
+  })
+
+  test("appends abort details to partial output when both exist", async () => {
+    const userID = "m-user"
+    const assistantID = "m-assistant"
+    const input: SessionV1.WithParts[] = [
+      {
+        info: userInfo(userID),
+        parts: [{ ...basePart(userID, "u1"), type: "text", text: "run tool" }] as SessionV1.Part[],
+      },
+      {
+        info: assistantInfo(assistantID, userID),
+        parts: [
+          {
+            ...basePart(assistantID, "a1"),
+            type: "tool",
+            callID: "call-1",
+            tool: "bash",
+            state: {
+              status: "error",
+              input: { command: "sleep 10" },
+              error: "Tool execution aborted",
+              metadata: {
+                interrupted: true,
+                output: "partial line",
+                abort: {
+                  version: 1,
+                  code: "reload",
+                  reason: "reload",
+                  resumable: true,
+                  at: 1,
+                },
+              },
+              time: { start: 0, end: 1 },
+            },
+          },
+        ] as SessionV1.Part[],
+      },
+    ]
+
+    const messages = await MessageV2.toModelMessages(input, model)
+    const tool = messages[2]
+    const part = tool?.role === "tool" ? tool.content[0] : undefined
+    if (!part || typeof part === "string" || part.type !== "tool-result") return expect(part).toBeDefined()
+    expect(part.output.type).toBe("text")
+    if (part.output.type !== "text") return
+    expect(part.output.value).toContain("partial line")
+    expect(part.output.value).toContain("Reason: reload")
+  })
+
   test("filters assistant messages with non-abort errors", async () => {
     const assistantID = "m-assistant"
 

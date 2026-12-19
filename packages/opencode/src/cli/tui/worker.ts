@@ -10,6 +10,7 @@ import { Heap } from "@/cli/heap"
 import { AppRuntime } from "@/effect/app-runtime"
 import { Effect } from "effect"
 import { disposeAllInstancesAndEmitGlobalDisposed } from "@/server/global-lifecycle"
+import { AbortCauses } from "@/session/abort-recovery"
 
 Heap.start()
 
@@ -65,7 +66,11 @@ export const rpc = {
       Effect.gen(function* () {
         const cfg = yield* Config.Service
         yield* cfg.invalidate()
-        yield* disposeAllInstancesAndEmitGlobalDisposed({ swallowErrors: true })
+        yield* disposeAllInstancesAndEmitGlobalDisposed({
+          swallowErrors: true,
+          cause: AbortCauses.reload(),
+          resume: true,
+        })
       }),
     )
   },

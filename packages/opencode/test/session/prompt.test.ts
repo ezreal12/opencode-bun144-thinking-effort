@@ -57,6 +57,8 @@ import { RuntimeFlags } from "@/effect/runtime-flags"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { LocationServiceMap, locationServiceMapLayer } from "@opencode-ai/core/location-services"
+import { AbortCauses } from "../../src/session/abort-recovery"
+import { disposeAllInstancesAndEmitGlobalDisposed } from "@/server/global-lifecycle"
 
 const summary = Layer.succeed(
   SessionSummary.Service,
@@ -528,6 +530,188 @@ it.instance("loop exits without an LLM request for interrupted orphan tool calls
     expect(yield* llm.hits).toHaveLength(0)
   }),
 )
+
+it.instance("loop continues a resumable interrupted tool and sends its abort reason to the model", () =>
+  Effect.gen(function* () {
+    const { llm } = yield* useServerConfig(providerCfg)
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const chat = yield* sessions.create({ title: "Pinned" })
+    const seeded = yield* seed(chat.id, { finish: "stop" })
+    yield* sessions.updatePart({
+      id: PartID.ascending(),
+      messageID: seeded.assistant.id,
+      sessionID: chat.id,
+      type: "tool",
+      callID: "interrupted-call",
+      tool: "edit",
+      state: {
+        status: "error",
+        input: {},
+        error: "Tool execution aborted",
+        metadata: {
+          interrupted: true,
+          abort: {
+            version: 1,
+            code: "reload",
+            reason: "reload interrupted the tool",
+            resumable: true,
+            at: 1,
+            token: "resume-token",
+          },
+        },
+        time: { start: 1, end: 2 },
+      },
+    })
+    yield* llm.text("continued")
+
+    const result = yield* prompt.loop({ sessionID: chat.id })
+    expect(yield* llm.calls).toBe(1)
+    const body = JSON.stringify((yield* llm.inputs)[0])
+    expect(body).toContain("reload interrupted the tool")
+    expect(body).toContain("continue the task")
+    expect(result.parts.some((part) => part.type === "text" && part.text === "continued")).toBe(true)
+  }),
+)
+
+it.instance("resume starts a continuation when the interrupted tool token matches", () =>
+  Effect.gen(function* () {
+    const { llm } = yield* useServerConfig(providerCfg)
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const chat = yield* sessions.create({ title: "Pinned" })
+    const seeded = yield* seed(chat.id, { finish: "stop" })
+    yield* sessions.updatePart({
+      id: PartID.ascending(),
+      messageID: seeded.assistant.id,
+      sessionID: chat.id,
+      type: "tool",
+      callID: "interrupted-call",
+      tool: "edit",
+      state: {
+        status: "error",
+        input: {},
+        error: "Tool execution aborted",
+        metadata: {
+          interrupted: true,
+          abort: {
+            version: 1,
+            code: "reload",
+            reason: "reload interrupted the tool",
+            resumable: true,
+            at: 1,
+            token: "tok-resume",
+          },
+        },
+        time: { start: 1, end: 2 },
+      },
+    })
+    yield* llm.text("resumed")
+
+    const resumed = yield* prompt.resume({ sessionID: chat.id, messageID: seeded.assistant.id, token: "tok-resume" })
+    expect(resumed).toBe(true)
+    expect(yield* llm.calls).toBe(1)
+    const msgs = yield* MessageV2.filterCompactedEffect(chat.id)
+    expect(msgs.some((m) => m.info.role === "assistant" && m.parts.some((p) => p.type === "text" && p.text === "resumed"))).toBe(true)
+    const lastAssistant = msgs.findLast((m) => m.info.role === "assistant")
+    expect(lastAssistant?.info.role).toBe("assistant")
+    if (lastAssistant?.info.role === "assistant") expect(lastAssistant.info.parentID).toBe(seeded.user.id)
+  }),
+)
+
+it.instance("cancel on a hanging tool records user abort and does not auto-resume", () =>
+  Effect.gen(function* () {
+    const { llm } = yield* useServerConfig(providerCfg)
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const registry = yield* ToolRegistry.Service
+    const { read } = yield* registry.named()
+    const original = read.execute
+    read.execute = () => Effect.never
+    yield* Effect.addFinalizer(() => Effect.sync(() => void (read.execute = original)))
+    const chat = yield* sessions.create({
+      title: "Pinned",
+      permission: [{ permission: "*", pattern: "*", action: "allow" }],
+    })
+    yield* llm.tool("read", { filePath: "missing.txt" })
+
+    const fiber = yield* prompt
+      .prompt({ sessionID: chat.id, agent: "build", parts: [{ type: "text", text: "read file" }] })
+      .pipe(Effect.forkChild)
+    yield* llm.wait(1)
+    yield* waitForBusy(chat.id)
+    yield* pollWithTimeout(
+      Effect.gen(function* () {
+        const msgs = yield* MessageV2.filterCompactedEffect(chat.id)
+        const assistant = msgs.findLast((m) => m.info.role === "assistant")
+        const tool = assistant ? toolPart(assistant.parts) : undefined
+        if (tool?.state.status === "running") return tool
+      }),
+      "timed out waiting for hanging read tool",
+    )
+    yield* prompt.cancel(chat.id)
+
+    const exit = yield* Fiber.await(fiber)
+    expect(Exit.isSuccess(exit)).toBe(true)
+    expect(yield* llm.calls).toBe(1)
+    const msgs = yield* MessageV2.filterCompactedEffect(chat.id)
+    const assistant = msgs.findLast((m) => m.info.role === "assistant")
+    const tool = assistant ? toolPart(assistant.parts) : undefined
+    expect(tool?.state.status).toBe("error")
+    if (tool?.state.status === "error") {
+      expect(tool.state.error).toBe("Tool execution aborted")
+      expect(tool.state.metadata?.interrupted).toBe(true)
+      expect(tool.state.metadata?.abort).toMatchObject({ code: "user-abort", resumable: false })
+    }
+    yield* Effect.sleep("100 millis")
+    expect(yield* llm.calls).toBe(1)
+  }),
+)
+
+it.instance("reload disposal resumes and tells the model about the aborted tool", () =>
+  Effect.gen(function* () {
+    const { llm } = yield* useServerConfig(providerCfg)
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const registry = yield* ToolRegistry.Service
+    const { read } = yield* registry.named()
+    const original = read.execute
+    read.execute = () => Effect.never
+    yield* Effect.addFinalizer(() => Effect.sync(() => void (read.execute = original)))
+    const chat = yield* sessions.create({
+      title: "Pinned",
+      permission: [{ permission: "*", pattern: "*", action: "allow" }],
+    })
+    yield* llm.tool("read", { filePath: "missing.txt" })
+    yield* llm.text("reloaded-continued")
+
+    const fiber = yield* prompt
+      .prompt({ sessionID: chat.id, agent: "build", parts: [{ type: "text", text: "read file" }] })
+      .pipe(Effect.forkChild)
+    yield* llm.wait(1)
+    yield* waitForBusy(chat.id)
+    yield* pollWithTimeout(
+      Effect.gen(function* () {
+        const msgs = yield* MessageV2.filterCompactedEffect(chat.id)
+        const assistant = msgs.findLast((m) => m.info.role === "assistant")
+        const tool = assistant ? toolPart(assistant.parts) : undefined
+        if (tool?.state.status === "running") return tool
+      }),
+      "timed out waiting for hanging read tool",
+    )
+
+    yield* disposeAllInstancesAndEmitGlobalDisposed({ cause: AbortCauses.reload(), resume: true })
+    yield* Fiber.await(fiber)
+    yield* awaitWithTimeout(llm.wait(2), "timed out waiting for resumed LLM call", "10 seconds")
+    expect(yield* llm.calls).toBe(2)
+    const body = JSON.stringify((yield* llm.inputs)[1])
+    expect(body).toContain("reload")
+    expect(body).toContain("Tool execution aborted")
+    expect(body).toContain("continue the task")
+  }),
+)
+
+
 
 it.instance("loop calls LLM and returns assistant message", () =>
   Effect.gen(function* () {

@@ -4,6 +4,7 @@ import { EffectBridge } from "@/effect/bridge"
 import { EventV2 } from "@opencode-ai/core/event"
 import { Installation } from "@/installation"
 import { disposeAllInstancesAndEmitGlobalDisposed } from "@/server/global-lifecycle"
+import { AbortCauses } from "@/session/abort-recovery"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
 import { Effect, Queue } from "effect"
 import * as Stream from "effect/Stream"
@@ -89,7 +90,14 @@ export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handl
 
     const configUpdate = Effect.fn("GlobalHttpApi.configUpdate")(function* (ctx) {
       const result = yield* config.updateGlobal(ctx.payload)
-      if (result.changed) bridge.fork(disposeAllInstancesAndEmitGlobalDisposed({ swallowErrors: true }))
+      if (result.changed)
+        bridge.fork(
+          disposeAllInstancesAndEmitGlobalDisposed({
+            swallowErrors: true,
+            cause: AbortCauses.configUpdate(),
+            resume: true,
+          }),
+        )
       return result.info
     })
 
@@ -101,7 +109,11 @@ export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handl
     const reload = Effect.fn("GlobalHttpApi.reload")(function* () {
       yield* Effect.logInfo("reloading config and instances")
       yield* config.invalidate()
-      yield* disposeAllInstancesAndEmitGlobalDisposed({ swallowErrors: true })
+      yield* disposeAllInstancesAndEmitGlobalDisposed({
+        swallowErrors: true,
+        cause: AbortCauses.reload(),
+        resume: true,
+      })
       return true
     })
 

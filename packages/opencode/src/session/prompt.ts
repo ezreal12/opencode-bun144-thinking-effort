@@ -56,6 +56,16 @@ import { SessionTable } from "@opencode-ai/core/session/sql"
 import { SessionReminders } from "./reminders"
 import { SessionTools } from "./tools"
 import { LLMEvent } from "@opencode-ai/llm"
+import {
+  AbortCauses,
+  discardPending,
+  MAX_AUTO_RESUMES,
+  resetSession,
+  resolveCause,
+  startAttempt,
+  withSessionCause,
+  type AbortCauseInput,
+} from "./abort-recovery"
 
 // @ts-ignore
 globalThis.AI_SDK_LOG_WARNINGS = false
@@ -100,7 +110,8 @@ function isOrphanedInterruptedTool(part: SessionV1.ToolPart) {
 }
 
 export interface Interface {
-  readonly cancel: (sessionID: SessionID) => Effect.Effect<void>
+  readonly cancel: (sessionID: SessionID, options?: AbortCauseInput) => Effect.Effect<void>
+  readonly resume: (input: { sessionID: SessionID; messageID: string; token: string }) => Effect.Effect<boolean>
   readonly prompt: (input: PromptInput) => Effect.Effect<SessionV1.WithParts, Image.Error>
   readonly loop: (input: LoopInput) => Effect.Effect<SessionV1.WithParts>
   readonly shell: (input: ShellInput) => Effect.Effect<SessionV1.WithParts, Session.BusyError>
@@ -143,15 +154,22 @@ const layer = Layer.effect(
     const { db } = database
     const ops = Effect.fn("SessionPrompt.ops")(function* () {
       return {
-        cancel: (sessionID: SessionID) => cancel(sessionID),
+        cancel: (sessionID: SessionID, options?: AbortCauseInput) => cancel(sessionID, options),
         resolvePromptParts: (template: string) => resolvePromptParts(template),
         prompt: (input: PromptInput) => prompt(input).pipe(Effect.catch(Effect.die)),
       } satisfies TaskPromptOps
     })
 
-    const cancel = Effect.fn("SessionPrompt.cancel")(function* (sessionID: SessionID) {
-      yield* Effect.logInfo("cancel", { "session.id": sessionID })
-      yield* state.cancel(sessionID)
+    const cancel = Effect.fn("SessionPrompt.cancel")(function* (sessionID: SessionID, options?: AbortCauseInput) {
+      const cause = resolveCause(options, AbortCauses.userAbort())
+      yield* Effect.logInfo("cancel", {
+        "session.id": sessionID,
+        "abort.code": cause.code,
+        "abort.reason": cause.reason,
+        "abort.resumable": cause.resumable,
+      })
+      if (!cause.resumable) discardPending(sessionID)
+      yield* withSessionCause(sessionID, cause, state.cancel(sessionID))
     })
 
     const resolvePromptParts = Effect.fn("SessionPrompt.resolvePromptParts")(function* (template: string) {
@@ -1077,6 +1095,7 @@ const layer = Layer.effect(
       "SessionPrompt.prompt",
     )(function* (input: PromptInput) {
       const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
+      resetSession(input.sessionID)
       yield* revert.cleanup(session)
       const message = yield* createUserMessage(input)
       yield* sessions.touch(input.sessionID)
@@ -1131,11 +1150,20 @@ const layer = Layer.effect(
             lastAssistantMsg?.parts.some(
               (part) => part.type === "tool" && !part.metadata?.providerExecuted && !isOrphanedInterruptedTool(part),
             ) ?? false
+          const hasRecoverableInterruptedTool =
+            lastAssistantMsg?.parts.some(
+              (part) =>
+                part.type === "tool" &&
+                part.state.status === "error" &&
+                part.state.metadata?.interrupted === true &&
+                part.state.metadata?.abort?.resumable === true,
+            ) ?? false
 
           if (
             lastAssistant?.finish &&
             !["tool-calls", "unknown"].includes(lastAssistant.finish) &&
             !hasToolCalls &&
+            !hasRecoverableInterruptedTool &&
             lastAssistant.parentID === lastUser.id
           ) {
             const orphan = lastAssistantMsg?.parts.find(
@@ -1370,6 +1398,65 @@ const layer = Layer.effect(
       return yield* state.ensureRunning(input.sessionID, lastAssistant(input.sessionID), runLoop(input.sessionID))
     })
 
+    const resume = Effect.fn("SessionPrompt.resume")(function* (input: {
+      sessionID: SessionID
+      messageID: string
+      token: string
+    }) {
+      const session = yield* sessions.get(input.sessionID).pipe(Effect.option)
+      if (Option.isNone(session)) return false
+      if (session.value.parentID) {
+        discardPending(input.sessionID)
+        yield* Effect.logInfo("skip auto-resume for child session", { "session.id": input.sessionID })
+        return false
+      }
+      const busy = yield* state.assertNotBusy(input.sessionID).pipe(Effect.exit)
+      if (Exit.isFailure(busy)) {
+        yield* Effect.logInfo("skip auto-resume for busy session", { "session.id": input.sessionID })
+        return false
+      }
+      const msgs = yield* MessageV2.filterCompactedEffect(input.sessionID).pipe(
+        Effect.provideService(Database.Service, database),
+      )
+      const last = msgs.findLast((msg) => msg.info.role === "assistant")
+      const recoverable =
+        last?.parts.some(
+          (part) =>
+            part.type === "tool" &&
+            part.state.status === "error" &&
+            part.state.metadata?.interrupted === true &&
+            part.state.metadata?.abort?.token === input.token,
+        ) ?? false
+      if (!last || last.info.id !== input.messageID || !recoverable) {
+        discardPending(input.sessionID)
+        return false
+      }
+      const attempt = startAttempt(input.sessionID)
+      if (attempt > MAX_AUTO_RESUMES) {
+        discardPending(input.sessionID)
+        yield* Effect.logWarning("auto-resume limit reached", {
+          "session.id": input.sessionID,
+          attempt,
+        })
+        return false
+      }
+      discardPending(input.sessionID)
+      yield* Effect.logInfo("auto-resuming session after tool execution aborted", {
+        "session.id": input.sessionID,
+        messageID: input.messageID,
+        attempt,
+      })
+      const exit = yield* loop({ sessionID: input.sessionID }).pipe(Effect.exit)
+      if (Exit.isFailure(exit)) {
+        yield* Effect.logWarning("auto-resume failed", {
+          "session.id": input.sessionID,
+          cause: exit.cause,
+        })
+        return false
+      }
+      return true
+    })
+
     const shell: (input: ShellInput) => Effect.Effect<SessionV1.WithParts, Session.BusyError> = Effect.fn(
       "SessionPrompt.shell",
     )(function* (input: ShellInput) {
@@ -1508,6 +1595,7 @@ const layer = Layer.effect(
 
     return Service.of({
       cancel,
+      resume,
       prompt,
       loop,
       shell,
