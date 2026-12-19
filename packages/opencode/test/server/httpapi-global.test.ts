@@ -13,6 +13,7 @@ import { GlobalPaths } from "../../src/server/routes/instance/httpapi/groups/glo
 import { controlHandlers } from "../../src/server/routes/instance/httpapi/handlers/control"
 import { controlPlaneHandlers } from "../../src/server/routes/instance/httpapi/handlers/control-plane"
 import { globalHandlers } from "../../src/server/routes/instance/httpapi/handlers/global"
+import { HubState } from "../../src/server/hub-state"
 import { authorizationLayer } from "../../src/server/routes/instance/httpapi/middleware/authorization"
 import { schemaErrorLayer } from "../../src/server/routes/instance/httpapi/middleware/schema-error"
 import { testEffect } from "../lib/effect"
@@ -85,6 +86,57 @@ describe("global HttpApi", () => {
       )
 
       expect(response.status).toBe(415)
+    }),
+  )
+
+  it.live("announces a newer hub version and exposes it on health", () =>
+    Effect.gen(function* () {
+      HubState.reset()
+      try {
+        const announced = yield* HttpClientRequest.post(GlobalPaths.hubVersion).pipe(
+          HttpClientRequest.bodyJsonUnsafe({ version: "99.0.0+minimax.2" }),
+          HttpClient.execute,
+        )
+        expect(announced.status).toBe(200)
+        expect(yield* announced.json).toMatchObject({ newerVersion: "99.0.0+minimax.2", activeSessions: 0 })
+
+        const health = yield* HttpClientRequest.get(GlobalPaths.health).pipe(HttpClient.execute)
+        expect(health.status).toBe(200)
+        expect(yield* health.json).toMatchObject({ healthy: true, newerVersion: "99.0.0+minimax.2" })
+      } finally {
+        HubState.reset()
+      }
+    }),
+  )
+
+  it.live("refuses hub restart while a session is active", () =>
+    Effect.gen(function* () {
+      HubState.reset()
+      HubState.trackActive("ses_active")
+      try {
+        const response = yield* HttpClientRequest.post(GlobalPaths.hubRestart).pipe(HttpClient.execute)
+        expect(response.status).toBe(200)
+        expect(yield* response.json).toMatchObject({ status: "busy", activeSessions: 1 })
+      } finally {
+        HubState.reset()
+      }
+    }),
+  )
+
+  it.live("restarts an idle hub and invokes its exit handler", () =>
+    Effect.gen(function* () {
+      HubState.reset()
+      let exited = 0
+      HubState.setRestartHandler(() => exited++)
+      try {
+        const response = yield* HttpClientRequest.post(GlobalPaths.hubRestart).pipe(HttpClient.execute)
+        expect(response.status).toBe(200)
+        expect(yield* response.json).toMatchObject({ status: "restarting", activeSessions: 0 })
+        yield* Effect.promise(() => Bun.sleep(120))
+        expect(exited).toBe(1)
+      } finally {
+        HubState.reset()
+      }
     }),
   )
 })

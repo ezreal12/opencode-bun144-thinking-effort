@@ -5,6 +5,7 @@ import { EventV2 } from "@opencode-ai/core/event"
 import { Installation } from "@/installation"
 import { disposeAllInstancesAndEmitGlobalDisposed } from "@/server/global-lifecycle"
 import { AbortCauses } from "@/session/abort-recovery"
+import { HubState } from "@/server/hub-state"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
 import { Effect, Queue } from "effect"
 import * as Stream from "effect/Stream"
@@ -77,7 +78,12 @@ export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handl
     const bridge = yield* EffectBridge.make()
 
     const health = Effect.fn("GlobalHttpApi.health")(function* () {
-      return { healthy: true as const, version: InstallationVersion }
+      const hub = HubState.versionInfo()
+      return {
+        healthy: true as const,
+        version: InstallationVersion,
+        ...(hub.newerVersion ? { newerVersion: hub.newerVersion } : {}),
+      }
     })
 
     const event = Effect.fn("GlobalHttpApi.event")(function* () {
@@ -117,6 +123,14 @@ export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handl
       return true
     })
 
+    const hubVersion = Effect.fn("GlobalHttpApi.hubVersion")(function* (ctx: { payload: { version: string } }) {
+      return HubState.announce(ctx.payload.version)
+    })
+
+    const hubRestart = Effect.fn("GlobalHttpApi.hubRestart")(function* () {
+      return HubState.requestRestart()
+    })
+
     const upgrade = Effect.fn("GlobalHttpApi.upgrade")(function* (ctx: { payload: typeof GlobalUpgradeInput.Type }) {
       const method = yield* installation.method()
       if (method === "unknown") {
@@ -153,6 +167,8 @@ export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handl
       .handle("configUpdate", configUpdate)
       .handle("dispose", dispose)
       .handle("reload", reload)
+      .handle("hubVersion", hubVersion)
+      .handle("hubRestart", hubRestart)
       .handle("upgrade", upgrade)
   }),
 )

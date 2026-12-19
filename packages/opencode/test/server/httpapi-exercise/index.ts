@@ -1733,6 +1733,22 @@ const scenarios: Scenario[] = [
     .probe({ path: "/global/upgrade", body: { target: 1 } })
     .at(() => ({ path: "/global/upgrade", body: { target: 1 } }))
     .status(400),
+  http.protected
+    .post("/global/hub/version", "global.hub.version")
+    .global()
+    .at(() => ({ path: "/global/hub/version", body: { version: "99.0.0+exercise" } }))
+    .json(200, (body) => {
+      object(body)
+      check(typeof body.hubVersion === "string", "hub version should be reported")
+      check(body.newerVersion === "99.0.0+exercise", "newer version should be recorded")
+    }),
+  http.protected
+    .post("/global/hub/restart", "global.hub.restart")
+    .global()
+    .json(200, (body) => {
+      object(body)
+      check(typeof body.status === "string", "hub restart should report a status")
+    }),
 ]
 
 const llmScenarios = new Set([

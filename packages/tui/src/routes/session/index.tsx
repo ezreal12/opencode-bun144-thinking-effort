@@ -83,6 +83,7 @@ import { getRevertDiffFiles } from "../../util/revert-diff"
 import { OPENCODE_BASE_MODE, useBindings, useCommandShortcut, useOpencodeKeymap } from "../../keymap"
 import { usePathFormatter } from "../../context/path-format"
 import { LocationProvider } from "../../context/location"
+import { HubVersionBanner } from "../../component/hub-version-banner"
 
 addDefaultParsers(parsers.parsers)
 
@@ -1132,6 +1133,7 @@ export function Session() {
       >
         <box flexDirection="row" flexGrow={1} minHeight={0}>
           <box flexGrow={1} minHeight={0} paddingBottom={1} paddingLeft={2} paddingRight={2} gap={1}>
+            <HubVersionBanner />
             <Show when={session()}>
               <scrollbox
                 ref={(r) => (scroll = r)}

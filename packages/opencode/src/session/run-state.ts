@@ -7,6 +7,7 @@ import { Effect, Latch, Layer, Scope, Context } from "effect"
 import { Session } from "./session"
 import { SessionID } from "./schema"
 import { SessionStatus } from "./status"
+import { HubState } from "@/server/hub-state"
 
 export interface Interface {
   readonly assertNotBusy: (sessionID: SessionID) => Effect.Effect<void, Session.BusyError>
@@ -42,6 +43,9 @@ const layer = Layer.effect(
               concurrency: "unbounded",
               discard: true,
             })
+            yield* Effect.sync(() => {
+              for (const sessionID of runners.keys()) HubState.releaseActive(sessionID)
+            })
             runners.clear()
           }),
         )
@@ -59,6 +63,7 @@ const layer = Layer.effect(
       const next = Runner.make<SessionV1.WithParts>(data.scope, {
         onIdle: Effect.gen(function* () {
           data.runners.delete(sessionID)
+          HubState.releaseActive(sessionID)
           yield* status.set(sessionID, { type: "idle" })
         }),
         onBusy: status.set(sessionID, { type: "busy" }),
@@ -79,6 +84,7 @@ const layer = Layer.effect(
       const data = yield* InstanceState.get(state)
       const existing = data.runners.get(sessionID)
       if (!existing) {
+        HubState.releaseActive(sessionID)
         yield* status.set(sessionID, { type: "idle" })
         return
       }
@@ -90,6 +96,7 @@ const layer = Layer.effect(
       onInterrupt: Effect.Effect<SessionV1.WithParts>,
       work: Effect.Effect<SessionV1.WithParts>,
     ) {
+      HubState.trackActive(sessionID)
       return yield* (yield* runner(sessionID, onInterrupt)).ensureRunning(work)
     })
 
@@ -99,6 +106,7 @@ const layer = Layer.effect(
       work: Effect.Effect<SessionV1.WithParts>,
       ready?: Latch.Latch,
     ) {
+      HubState.trackActive(sessionID)
       return yield* (yield* runner(sessionID, onInterrupt))
         .startShell(work, ready)
         .pipe(Effect.catchTag("RunnerBusy", () => Effect.fail(busyError(sessionID))))

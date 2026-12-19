@@ -343,6 +343,7 @@ export const TuiThreadCommand = cmd({
             headers: transport.headers,
             events: transport.events,
             updater,
+            hub: hub ? { version: hub.version, newerVersion: hub.newerVersion } : undefined,
             args: {
               continue: args.continue,
               sessionID: args.session,

@@ -644,3 +644,45 @@ goal 을 지정한 뒤 이어하기 메시지가 TUI 밖의 다른 서버(`local
 - 명시적 user abort 와 task 자식 취소, provider 오류는 자동 재개하지 않는다. 사유와 상세 내용은 tool part 에 기록되어 사용자가 이후 이어가면 모델이 볼 수 있다.
 - 자식 세션(subagent)은 부모 task tool 결과로 처리하며 독립적으로 자동 재개하지 않는다.
 - `packages/core` 의 V2 runner 문자열 `"Tool execution interrupted"` 는 이번 변경 범위가 아니다.
+
+
+## 18. 구버전 허브 자동 교체 + 구버전 허브 배너 (2026-12-19) — `1.19.4+minimax.3` → `1.19.4+minimax.4`
+
+### 18.1 동작
+
+- TUI 시작 시 `connectHub()`가 `/global/health`의 `version`과 `InstallationVersion`을 비교한다. 비교는 `+minimax.N` 빌드 카운터까지 포함한다(`@opencode-ai/core/installation/version`의 `compareInstallationVersions`/`isVersionNewer`).
+- TUI가 허브보다 새 버전이면 `POST /global/hub/restart`를 호출한다. 허브는 `SessionRunState`의 runner 수명주기(ensureRunning/startShell ~ onIdle)로 전역 활성 세션 수를 추적하고, 활성 세션이 있으면 `busy`로 거절해 구버전 허브를 그대로 유지한다.
+- 활성 세션이 없으면 허브는 `restarting` 상태로 자신을 종료하고, TUI가 새 바이너리로 같은 포트에 허브를 다시 띄운 뒤 버전을 확인해 연결한다.
+- `busy`로 유지된 경우 TUI는 `POST /global/hub/version`으로 새 버전을 허브에 알린다. 허브는 `server.hub.outdated` 전역 이벤트를 모든 SSE TUI에 브로드캐스트하고 `/global/health`에 `newerVersion`을 노출한다.
+- 모든 TUI의 `HubStatusProvider`가 이 이벤트/health를 받아, 세션 화면 상단 `HubVersionBanner`에 `구버전 허브 사용 중 · 현재 v<hubVersion> → 새 버전 v<newerVersion>`을 표시한다. 새 버전이 알려지지 않았거나 허브가 최신이면 배너를 렌더하지 않는다.
+- 허브가 교체되면 TUI SSE 재연결 후 health refresh로 `newerVersion`이 더 이상 우세하지 않아 배너가 자동으로 사라진다.
+
+### 18.2 변경 파일
+
+- `packages/core/src/installation/version.ts`: 빌드 메타데이터를 포함한 버전 비교 함수
+- `packages/schema/src/server-event.ts`: `server.hub.outdated` 이벤트 정의
+- `packages/opencode/src/server/hub-state.ts`: 전역 활성 세션 수, `newerVersion`, draining/restart 상태
+- `packages/opencode/src/session/run-state.ts`: runner가 실행 중인 세션을 `HubState` 활성 세션으로 등록/해제(중간 LLM step 의 `SessionStatus` idle 전환으로는 해제하지 않음)
+- `packages/opencode/src/server/routes/instance/httpapi/groups/global.ts`, `handlers/global.ts`: `/global/hub/version`, `/global/hub/restart`, health `newerVersion`
+- `packages/opencode/src/cli/tui/hub.ts`: TUI 시작 시 버전 불일치 처리(idle 자동 교체 / busy 구허브 유지 + 새 버전 등록)
+- `packages/tui/src/context/hub-status.tsx`, `packages/tui/src/component/hub-version-banner.tsx`, `packages/tui/src/routes/session/index.tsx`, `packages/tui/src/app.tsx`: 구버전 허브 배너와 초기 상태 주입
+
+### 18.3 검증
+
+| 대상 | 결과 |
+|---|---|
+| `bun run typecheck` | 30 tasks successful |
+| `packages/core/test/installation-version.test.ts` | 2 pass |
+| `packages/opencode/test/server/hub-state.test.ts` | 5 pass |
+| `packages/opencode/test/cli/tui/hub.test.ts` | 5 pass |
+| `packages/opencode/test/server/httpapi-global.test.ts` | 7 pass |
+| `packages/opencode/test/session/hub-activity.test.ts` | 1 pass |
+| `packages/tui/test/hub-version-banner.test.tsx` | 4 pass (배너 표시/숨김, 이벤트 갱신, 업그레이드 후 숨김) |
+| `packages/tui/test/context/sdk-sse.test.tsx` + `sync-reconnect.test.tsx` | 3 pass |
+| 격리 실서버 E2E (`.4` 구허브 + `.5` 신버전 TUI/허브) | SSE 2클라이언트에 `server.hub.outdated` 수신, idle restart 시 구허브 exit code 0, 새 허브 `/global/health` 버전 `.5` 확인 |
+| 격리 실서버 `connectHub` E2E | TUI 시작 로직이 `.4` 구허브를 감지해 `/global/hub/restart` 호출 후 새 바이너리로 `.5` 허브를 띄우고 연결 |
+
+### 18.4 알려진 제약
+
+- 이 기능이 없는 구버전 허브(`1.19.4+minimax.3` 이하)는 `/global/hub/restart`·`/global/hub/version` 엔드포인트가 없다. 최초 도입 시 한 번은 수동으로 허브를 재시작해야 하며, 새 TUI는 이 경우 자기 화면에만 구버전 배너를 표시한다. 이후 버전부터 모든 TUI에 자동 전파된다.
+- 활성 세션 판정은 `SessionRunState` runner의 시작부터 종료까지를 기준으로 한다. 세션이 DB에 남아 있지만 runner가 없으면 활성으로 세지 않는다.

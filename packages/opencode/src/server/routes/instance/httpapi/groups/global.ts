@@ -12,6 +12,7 @@ import { described } from "./metadata"
 const GlobalHealth = Schema.Struct({
   healthy: Schema.Literal(true),
   version: Schema.String,
+  newerVersion: Schema.optional(Schema.String),
 })
 
 const SyncEventSchemas = EventManifest.Latest.values()
@@ -65,12 +66,31 @@ const GlobalUpgradeResult = Schema.Union([
   }),
 ])
 
+const HubVersionAnnounce = Schema.Struct({
+  version: Schema.String,
+})
+
+export const HubVersionInfo = Schema.Struct({
+  hubVersion: Schema.String,
+  newerVersion: Schema.optional(Schema.String),
+  activeSessions: Schema.Number,
+})
+
+export const HubRestartResult = Schema.Struct({
+  hubVersion: Schema.String,
+  newerVersion: Schema.optional(Schema.String),
+  activeSessions: Schema.Number,
+  status: Schema.Literals(["restarting", "busy", "draining", "unavailable"]),
+})
+
 export const GlobalPaths = {
   health: "/global/health",
   event: "/global/event",
   config: "/global/config",
   dispose: "/global/dispose",
   reload: "/global/reload",
+  hubVersion: "/global/hub/version",
+  hubRestart: "/global/hub/restart",
   upgrade: "/global/upgrade",
 } as const
 
@@ -131,6 +151,25 @@ export const GlobalApi = HttpApi.make("global").add(
           identifier: "global.reload",
           summary: "Reload configuration",
           description: "Clear config and instance caches so changed config and skill files apply.",
+        }),
+      ),
+      HttpApiEndpoint.post("hubVersion", GlobalPaths.hubVersion, {
+        payload: HubVersionAnnounce,
+        success: described(HubVersionInfo, "Hub version state"),
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "global.hub.version",
+          summary: "Announce newer hub version",
+          description: "Record a newer TUI version and notify every TUI on this hub.",
+        }),
+      ),
+      HttpApiEndpoint.post("hubRestart", GlobalPaths.hubRestart, {
+        success: described(HubRestartResult, "Hub restart state"),
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "global.hub.restart",
+          summary: "Restart idle hub",
+          description: "Exit the hub only when no session is active so a new TUI can start the new binary.",
         }),
       ),
       HttpApiEndpoint.post("upgrade", GlobalPaths.upgrade, {
