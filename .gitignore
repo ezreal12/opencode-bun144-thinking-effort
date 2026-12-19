@@ -1,0 +1,44 @@
+.DS_Store
+node_modules
+.worktrees
+.sst
+.env
+.env.local
+.idea
+.vscode
+.codex
+*~
+playground
+tmp
+dist
+ts-dist
+.turbo
+**/.serena
+.serena/
+**/.omo
+.omo/
+/result
+refs
+Session.vim
+/opencode.json
+a.out
+target
+.scripts
+.direnv/
+
+# Local dev files
+opencode-dev
+UPCOMING_CHANGELOG.md
+logs/
+*.bun-build
+tsconfig.tsbuildinfo
+/artifacts/
+
+# superpowers subagent-driven-development scratch workspace
+.superpowers/
+
+# scratch directories created by a dev run (opencode writes run transcripts and
+# workspace-scoped caches into the current working directory)
+/runs/
+/packages/opencode/runs/
+/packages/opencode/undefined/
