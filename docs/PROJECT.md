@@ -687,9 +687,9 @@ goal 을 지정한 뒤 이어하기 메시지가 TUI 밖의 다른 서버(`local
 - 이 기능이 없는 구버전 허브(`1.19.4+minimax.3` 이하)는 `/global/hub/restart`·`/global/hub/version` 엔드포인트가 없다. 최초 도입 시 한 번은 수동으로 허브를 재시작해야 하며, 새 TUI는 이 경우 자기 화면에만 구버전 배너를 표시한다. 이후 버전부터 모든 TUI에 자동 전파된다.
 - 활성 세션 판정은 `SessionRunState` runner의 시작부터 종료까지를 기준으로 한다. 세션이 DB에 남아 있지만 runner가 없으면 활성으로 세지 않는다.
 
-## 19. 허브 자동 재시작 (2026-12-21)
+## 19. 허브 자동 재시작 (2026-12-21) — `1.19.4+minimax.5`
 
-> 상태: 2026-12-21 포크 작업 트리에 구현을 반영했고 단위·TUI·typecheck·격리된 실제 허브 E2E를 통과했다. 수동 Windows TUI M01~M04와 실제 4310 허브 cold start 실측은 미실행이다. 기준 설계는 `opencode-config` 저장소의 `docs/2026-12-21-tui-host-autorestart-design.md`, 운영 요약은 `docs/15-hub-auto-restart.md`다.
+> 상태: 2026-12-21 포크 작업 트리에 구현을 반영했고 단위·TUI·typecheck·격리된 실제 허브 E2E를 통과했다. 이 기능은 `1.19.4+minimax.5` 빌드에 포함된다. 수동 Windows TUI M01~M04와 실제 4310 허브 cold start 실측은 미실행이다. 기준 설계는 `opencode-config` 저장소의 `docs/2026-12-21-tui-host-autorestart-design.md`, 운영 요약은 `docs/15-hub-auto-restart.md`다.
 
 ### 19.1 동작
 
