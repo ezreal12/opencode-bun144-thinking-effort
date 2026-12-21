@@ -82,6 +82,9 @@ export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handl
       return {
         healthy: true as const,
         version: InstallationVersion,
+        pid: hub.pid,
+        instanceId: hub.instanceId,
+        startedAt: hub.startedAt,
         ...(hub.newerVersion ? { newerVersion: hub.newerVersion } : {}),
       }
     })

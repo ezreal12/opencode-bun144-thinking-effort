@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test"
-import { connectHub, type HubConnectDeps, type HubProbe } from "../../../src/cli/tui/hub"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { connectHub, hubSettings, type HubConnectDeps, type HubProbe } from "../../../src/cli/tui/hub"
 
 const LOCAL = "99.0.0+minimax.2"
 const OLD = "99.0.0+minimax.1"
@@ -117,4 +120,93 @@ describe("tui hub connect", () => {
     expect(hub?.newerVersion).toBeUndefined()
     expect(ctx.posts).toHaveLength(0)
   })
+  test("U14 hubSettings reports file/env source and validates ports", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "hub-settings-"))
+    try {
+      await writeFile(join(dir, "hub.json"), JSON.stringify({ port: 4321 }), "utf8")
+      expect(await hubSettings({ env: {}, config: dir })).toEqual({ port: 4321, source: "file" })
+      expect(await hubSettings({ env: { OPENCODE_HUB: "4444" }, config: dir })).toEqual({ port: 4444, source: "env" })
+      expect(await hubSettings({ env: { OPENCODE_HUB: "off" }, config: dir })).toBeUndefined()
+      await expect(hubSettings({ env: { OPENCODE_HUB: "0" }, config: dir })).rejects.toThrow("Invalid hub port")
+      await expect(hubSettings({ env: {}, config: join(dir, "missing") })).resolves.toBeUndefined()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  test("U15 concurrent connectHub starts the hub once through the shared lock", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "hub-lock-"))
+    try {
+      let up = false
+      let starts = 0
+      const options: HubConnectDeps = {
+        version: LOCAL,
+        port: 4310,
+        headers: { authorization: "Basic test" },
+        timeoutMs: 2000,
+        lockDir: dir,
+        wait: async (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+        probe: async () => (up ? { state: "up", version: LOCAL } : { state: "down" }),
+        start: () => {
+          starts += 1
+          up = true
+        },
+      }
+      const [a, b] = await Promise.all([connectHub(options), connectHub(options)])
+      expect(starts).toBe(1)
+      expect(a?.port).toBe(4310)
+      expect(b?.port).toBe(4310)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  test("U16 connectHub retries a dead spawn and succeeds on the second attempt", async () => {
+    let up = false
+    let starts = 0
+    const hub = await connectHub({
+      version: LOCAL,
+      port: 4310,
+      headers: { authorization: "Basic test" },
+      timeoutMs: 2000,
+      maxAttempts: 3,
+      healthWaitMs: 20,
+      healthPollMs: 1,
+      wait: async (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      probe: async () => (up ? { state: "up", version: LOCAL } : { state: "down" }),
+      start: () => {
+        starts += 1
+        if (starts === 2) up = true
+      },
+    })
+    expect(starts).toBe(2)
+    expect(hub?.version).toBe(LOCAL)
+  })
+
+  test("U17 notify recovery does not block initial connectHub startup", async () => {
+    const previous = process.env.OPENCODE_HUB_RECOVERY
+    process.env.OPENCODE_HUB_RECOVERY = "notify"
+    try {
+      let up = false
+      let starts = 0
+      const hub = await connectHub({
+        version: LOCAL,
+        port: 4310,
+        headers: { authorization: "Basic test" },
+        timeoutMs: 2000,
+        wait: async (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+        probe: async () => (up ? { state: "up", version: LOCAL } : { state: "down" }),
+        start: () => {
+          starts += 1
+          up = true
+        },
+      })
+      expect(starts).toBe(1)
+      expect(hub?.port).toBe(4310)
+    } finally {
+      if (previous === undefined) delete process.env.OPENCODE_HUB_RECOVERY
+      else process.env.OPENCODE_HUB_RECOVERY = previous
+    }
+  })
+
 })

@@ -4,12 +4,16 @@
 // never exit through this module.
 import { GlobalBus } from "@/bus/global"
 import { InstallationVersion, isVersionNewer } from "@opencode-ai/core/installation/version"
+import { runID } from "@opencode-ai/core/observability/shared"
 import { Event } from "./event"
 
 export type HubVersionInfo = {
   hubVersion: string
   newerVersion?: string
   activeSessions: number
+  pid: number
+  instanceId: string
+  startedAt: string
 }
 
 export type HubRestartStatus = "restarting" | "busy" | "draining" | "unavailable"
@@ -19,6 +23,7 @@ export type HubRestartResult = HubVersionInfo & {
 }
 
 const active = new Set<string>()
+const startedAt = new Date().toISOString()
 let newerVersion: string | undefined
 let draining = false
 let exitHandler: (() => void) | undefined
@@ -29,6 +34,9 @@ function snapshot(): HubVersionInfo {
     hubVersion: InstallationVersion,
     ...(newerVersion ? { newerVersion } : {}),
     activeSessions: active.size,
+    pid: process.pid,
+    instanceId: runID,
+    startedAt,
   }
 }
 

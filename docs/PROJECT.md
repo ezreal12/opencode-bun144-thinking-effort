@@ -686,3 +686,34 @@ goal 을 지정한 뒤 이어하기 메시지가 TUI 밖의 다른 서버(`local
 
 - 이 기능이 없는 구버전 허브(`1.19.4+minimax.3` 이하)는 `/global/hub/restart`·`/global/hub/version` 엔드포인트가 없다. 최초 도입 시 한 번은 수동으로 허브를 재시작해야 하며, 새 TUI는 이 경우 자기 화면에만 구버전 배너를 표시한다. 이후 버전부터 모든 TUI에 자동 전파된다.
 - 활성 세션 판정은 `SessionRunState` runner의 시작부터 종료까지를 기준으로 한다. 세션이 DB에 남아 있지만 runner가 없으면 활성으로 세지 않는다.
+
+## 19. 허브 자동 재시작 (2026-12-21)
+
+> 상태: 2026-12-21 포크 작업 트리에 구현을 반영했고 단위·TUI·typecheck·격리된 실제 허브 E2E를 통과했다. 수동 Windows TUI M01~M04와 실제 4310 허브 cold start 실측은 미실행이다. 기준 설계는 `opencode-config` 저장소의 `docs/2026-12-21-tui-host-autorestart-design.md`, 운영 요약은 `docs/15-hub-auto-restart.md`다.
+
+### 19.1 동작
+
+- 허브 모드 TUI가 SSE `ECONNREFUSED`/`ECONNRESET`/stream end/30초 stall을 감지하면 즉시 재시작하지 않고 `/global/health` probe로 실제 상태를 확인한다.
+- down이 확인되면 포트별 cross-process lock(`hub-start:<port>`) 안에서 재probe한 뒤 같은 포트(`hub.json` 또는 `OPENCODE_HUB`)에 `opencode serve --hostname 127.0.0.1 --port <port>`를 detached 기동하고 health up을 기다린다. 성공하면 SSE 백오프를 깨워 재연결하고 기존 resync로 세션·메시지를 복원한다.
+- 재시작 경로는 어떤 프로세스도 kill하지 않는다. `unauthorized`/`foreign`/`hung`/`unhealthy`는 spawn·kill 없이 차단·알림만 한다.
+- 공유 breaker는 10분에 3회 spawn으로 제한한다. 실패 backoff는 2초→30초, 5분 안정 시 reset이며, palette `server.restart`로 수동 재시도한다.
+- 진행 중 turn·subagent·verifier·도구 호출은 자동 재개하지 않는다. 중단 수를 표시하고, 오래된 permission/question은 `instanceId` 변경 시에만 정리한다.
+
+### 19.2 환경 변수
+
+- `OPENCODE_HUB_RECOVERY=auto|notify|off` (기본 `auto`). `notify`는 감지·로깅·UI만, `off`는 guardian 비활성. 이 값은 TUI 시작 이후의 사후 복구만 제어하며 시작 시 초기 `connectHub()` 기동은 막지 않는다(시작 기동까지 끄려면 `OPENCODE_HUB=off`).
+- `OPENCODE_HUB_RECOVERY_MAX_ATTEMPTS`(3), `_WINDOW_MS`(600000), `_HEALTH_TIMEOUT_MS`(45000), `_DEBOUNCE_MS`(1500).
+- `hub.json` 스키마는 바꾸지 않는다. `OPENCODE_SERVER_PASSWORD`는 계속 필수이며 로그·상태 파일에 저장하지 않는다.
+
+### 19.3 상태 파일
+
+- `~/.local/state/opencode/hub-<port>.json`: registry(`opencode/hub-registry@1`; pid, instanceId, version, startedAt, manager 등)
+- `~/.local/state/opencode/hub-<port>-recovery.json`: 공유 breaker(`opencode/hub-recovery@1`; attempts, lastError, pausedUntil 등)
+- 선택 `hub-<port>-status.json`, 기존 `locks/<hash>.lock`
+- `/global/health`에 선택 필드 `pid`, `instanceId`, `startedAt`를 추가한다. 모두 진단·identity용이며 인증 증명이 아니다.
+
+### 19.4 범위와 검증
+
+- 범위: 허브 모드 TUI가 연결한 로컬 허브(`hub.json` 또는 `OPENCODE_HUB=<port>`)만. TUI가 실행 중이 아니면 복구하지 않으며 외부 watchdog·예약 작업은 1차 범위 밖이다.
+- 비범위: `opencode run`, `--mini`, `attach`, `--port`/`--hostname`, embedded worker, hung 허브 kill, 중단 작업 자동 재개.
+- 검증: `C1–C6` 행렬은 `opencode-config/.opencode/state/hub-autorestart-2026-12-21/verification-matrix.md`에 있다. 자동 검증은 `pass (automated)` 이며, 수동 Windows TUI M01~M04와 실제 4310 cold start 실측은 미완료다.

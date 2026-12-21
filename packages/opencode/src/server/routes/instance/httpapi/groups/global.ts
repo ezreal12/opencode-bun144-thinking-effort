@@ -13,6 +13,9 @@ const GlobalHealth = Schema.Struct({
   healthy: Schema.Literal(true),
   version: Schema.String,
   newerVersion: Schema.optional(Schema.String),
+  pid: Schema.optional(Schema.Number),
+  instanceId: Schema.optional(Schema.String),
+  startedAt: Schema.optional(Schema.String),
 })
 
 const SyncEventSchemas = EventManifest.Latest.values()

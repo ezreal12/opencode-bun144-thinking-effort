@@ -6,6 +6,20 @@ describe("HubState", () => {
   beforeEach(() => HubState.reset())
   afterEach(() => HubState.reset())
 
+  test("exposes process identity fields", () => {
+    const info = HubState.versionInfo()
+    expect(info.pid).toBe(process.pid)
+    expect(info.instanceId).toMatch(/^[0-9a-f]{8}$/)
+    expect(Number.isNaN(Date.parse(info.startedAt))).toBe(false)
+
+    HubState.reset()
+    expect(HubState.versionInfo()).toMatchObject({
+      pid: process.pid,
+      instanceId: info.instanceId,
+      startedAt: info.startedAt,
+    })
+  })
+
   test("tracks and releases active sessions", () => {
     HubState.trackActive("ses_a")
     HubState.trackActive("ses_b")

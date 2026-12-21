@@ -36,6 +36,7 @@ import { EditorContextProvider } from "./context/editor"
 import { useEvent } from "./context/event"
 import { SDKProvider, useSDK } from "./context/sdk"
 import { HubStatusProvider, type HubInitial } from "./context/hub-status"
+import { ServerStatusProvider, useServerStatus } from "./context/server-status"
 import { StartupLoading } from "./component/startup-loading"
 import { SyncProvider, useSync } from "./context/sync"
 import { DataProvider } from "./context/data"
@@ -82,7 +83,7 @@ import {
   useOpencodeKeymap,
 } from "./keymap"
 
-import type { EventSource } from "./context/sdk"
+import type { EventSource, ServerControl } from "./context/sdk"
 import { DialogVariant } from "./component/dialog-variant"
 import { DialogThinking, thinkingEffortCommand } from "./component/dialog-thinking"
 import { createTuiAttention } from "./attention"
@@ -124,6 +125,7 @@ const appBindingCommands = [
   "provider.connect",
   "console.org.switch",
   "opencode.status",
+  "server.restart",
   "opencode.debug",
   "theme.switch",
   "theme.switch_mode",
@@ -156,6 +158,7 @@ export type TuiInput = {
   pluginHost: TuiPluginHost
   updater?: UpdateSource
   hub?: HubInitial
+  serverControl?: ServerControl
 }
 
 function errorMessage(error: unknown) {
@@ -306,7 +309,9 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
                                           fetch={input.fetch}
                                           headers={input.headers}
                                           events={input.events}
+                                          serverControl={input.serverControl}
                                         >
+                                          <ServerStatusProvider control={input.serverControl}>
                                           <HubStatusProvider hub={input.hub}>
                                             <PermissionProvider>
                                               <ProjectProvider>
@@ -343,6 +348,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
                                               </ProjectProvider>
                                             </PermissionProvider>
                                           </HubStatusProvider>
+                                          </ServerStatusProvider>
                                         </SDKProvider>
                                       </PluginRuntimeProvider>
                                     </TuiConfigProvider>
@@ -433,6 +439,7 @@ function App(props: { onSnapshot?: () => Promise<string[]>; pluginHost: TuiPlugi
   const toast = useToast()
   const themeState = useTheme()
   const { theme, mode, setMode, locked, lock, unlock } = themeState
+  const serverStatus = useServerStatus()
   const sync = useSync()
   const project = useProject()
   const exit = useExit()
@@ -1027,6 +1034,12 @@ function App(props: { onSnapshot?: () => Promise<string[]>; pluginHost: TuiPlugi
           local.permission.toggle()
           dialog.clear()
         },
+      },
+      {
+        name: "server.restart",
+        title: "Restart hub server",
+        category: "System",
+        run: () => serverStatus.retry(),
       },
     ].map((command) => ({
       namespace: "palette",

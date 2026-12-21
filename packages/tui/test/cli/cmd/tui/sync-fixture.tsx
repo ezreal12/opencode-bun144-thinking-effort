@@ -6,6 +6,8 @@ import { KVProvider, useKV } from "../../../../src/context/kv"
 import { ProjectProvider, useProject } from "../../../../src/context/project"
 import { SDKProvider, useSDK } from "../../../../src/context/sdk"
 import { SyncProvider, useSync } from "../../../../src/context/sync"
+import { HubStatusProvider, type HubInitial } from "../../../../src/context/hub-status"
+import { ToastProvider, useToast } from "../../../../src/ui/toast"
 import { PermissionProvider } from "../../../../src/context/permission"
 import { ExitProvider } from "../../../../src/context/exit"
 import { createEventSource, createFetch, type FetchHandler, directory } from "../../../fixture/tui-sdk"
@@ -25,27 +27,30 @@ type Ctx = {
   project: ReturnType<typeof useProject>
   sync: ReturnType<typeof useSync>
   sdk: ReturnType<typeof useSDK>
+  toast: ReturnType<typeof useToast>
 }
 
-export async function mount(override?: FetchHandler, state?: string) {
+export async function mount(override?: FetchHandler, state?: string, options?: { hub?: HubInitial }) {
   const calls = createFetch(override)
   const events = createEventSource()
   let sync!: ReturnType<typeof useSync>
   let project!: ReturnType<typeof useProject>
   let kv!: ReturnType<typeof useKV>
   let sdk!: ReturnType<typeof useSDK>
+  let toast!: ReturnType<typeof useToast>
   let done!: () => void
   const ready = new Promise<void>((resolve) => {
     done = resolve
   })
 
   function Probe() {
-    const ctx: Ctx = { kv: useKV(), project: useProject(), sync: useSync(), sdk: useSDK() }
+    const ctx: Ctx = { kv: useKV(), project: useProject(), sync: useSync(), sdk: useSDK(), toast: useToast() }
     onMount(() => {
       sync = ctx.sync
       project = ctx.project
       kv = ctx.kv
       sdk = ctx.sdk
+      toast = ctx.toast
       done()
     })
     return <box />
@@ -53,25 +58,29 @@ export async function mount(override?: FetchHandler, state?: string) {
 
   const app = await testRender(() => (
     <TestTuiContexts paths={state ? { state } : undefined}>
-      <ArgsProvider>
-        <KVProvider>
-          <SDKProvider url="http://test" directory={directory} fetch={calls.fetch} events={events.source}>
-            <PermissionProvider>
-              <ProjectProvider>
-                <ExitProvider exit={() => {}}>
-                  <SyncProvider>
-                    <Probe />
-                  </SyncProvider>
-                </ExitProvider>
-              </ProjectProvider>
-            </PermissionProvider>
-          </SDKProvider>
-        </KVProvider>
-      </ArgsProvider>
+      <ToastProvider>
+        <ArgsProvider>
+          <KVProvider>
+            <SDKProvider url="http://test" directory={directory} fetch={calls.fetch} events={events.source}>
+              <HubStatusProvider hub={options?.hub}>
+                <PermissionProvider>
+                  <ProjectProvider>
+                    <ExitProvider exit={() => {}}>
+                      <SyncProvider>
+                        <Probe />
+                      </SyncProvider>
+                    </ExitProvider>
+                  </ProjectProvider>
+                </PermissionProvider>
+              </HubStatusProvider>
+            </SDKProvider>
+          </KVProvider>
+        </ArgsProvider>
+      </ToastProvider>
     </TestTuiContexts>
   ))
 
   await ready
   await wait(() => sync.status === "complete")
-  return { app, emit: events.emit, kv, project, sync, sdk, session: calls.session }
+  return { app, emit: events.emit, kv, project, sync, sdk, toast, session: calls.session }
 }

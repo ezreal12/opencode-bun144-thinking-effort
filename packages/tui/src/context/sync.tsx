@@ -29,11 +29,13 @@ import { useTuiStartup } from "./runtime"
 import { createSimpleContext } from "./helper"
 import { useExit } from "./exit"
 import { useArgs } from "./args"
-import { batch, onMount } from "solid-js"
+import { batch, useContext, onMount } from "solid-js"
 import path from "path"
 import { useKV } from "./kv"
 import { TuiLog, errorFields } from "../util/log"
 import { usePermission } from "./permission"
+import { HubStatusContext } from "./hub-status"
+import { useToast } from "../ui/toast"
 
 const emptyConsoleState: ConsoleState = {
   consoleManagedProviders: [],
@@ -148,6 +150,11 @@ export const {
     const event = useEvent()
     const project = useProject()
     const sdk = useSDK()
+    const hubStatus = useContext(HubStatusContext)
+    let toast: ReturnType<typeof useToast> | undefined
+    try {
+      toast = useToast()
+    } catch {}
 
     const fullSyncedSessions = new Set<string>()
     const syncingSessions = new Map<string, Promise<void>>()
@@ -178,6 +185,7 @@ export const {
     // Events published while the stream was down are lost, so every reconnect re-fetches what
     // this TUI already shows. The first server.connected is the initial connection.
     let streamConnections = 0
+    let lastInstanceId: string | undefined
     function resyncAfterReconnect() {
       const sessions = [...fullSyncedSessions]
       TuiLog.info("tui resync after reconnect", { connection: streamConnections, sessions: sessions.length })
@@ -193,10 +201,49 @@ export const {
 
     event.subscribe((event, { directory, workspace }) => {
       switch (event.type) {
-        case "server.connected":
+        case "server.connected": {
           streamConnections += 1
-          if (streamConnections > 1) resyncAfterReconnect()
+          const connection = streamConnections
+          const resync = () => {
+            if (connection > 1) resyncAfterReconnect()
+          }
+          if (!hubStatus) {
+            resync()
+            break
+          }
+          void hubStatus
+            .refresh()
+            .then((health) => {
+              const id = health?.instanceId
+              if (lastInstanceId && id && id !== lastInstanceId) {
+                const previousInstanceId = lastInstanceId
+                const interrupted = Object.values(store.session_status).filter(
+                  (status) => status?.type === "busy" || status?.type === "retry",
+                ).length
+                TuiLog.info("tui hub instance changed", {
+                  previousInstanceId,
+                  instanceId: id,
+                  interrupted,
+                })
+                batch(() => {
+                  setStore("permission", reconcile({}))
+                  setStore("question", reconcile({}))
+                  setStore("session_status", reconcile({}))
+                })
+                toast?.show({
+                  variant: "warning",
+                  message:
+                    interrupted > 0
+                      ? `Server restarted — ${interrupted} running session(s) were interrupted`
+                      : "Hub server restarted — reconnected",
+                })
+              }
+              lastInstanceId = id ?? lastInstanceId
+              resync()
+            })
+            .catch(() => resync())
           break
+        }
         case "server.instance.disposed":
           void bootstrap()
           break

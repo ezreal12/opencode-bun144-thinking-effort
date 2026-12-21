@@ -3,6 +3,8 @@ import { Effect } from "effect"
 import { effectCmd } from "../effect-cmd"
 import { withNetworkOptions, resolveNetworkOptions } from "../network"
 import { Flag } from "@opencode-ai/core/flag/flag"
+import { InstallationVersion } from "@opencode-ai/core/installation/version"
+import { runID } from "@opencode-ai/core/observability/shared"
 
 export const ServeCommand = effectCmd({
   command: "serve",
@@ -32,6 +34,12 @@ export const ServeCommand = effectCmd({
       HubState.setRestartHandler(() => process.exit(0))
       startHubWatch(server.port)
     }
+    yield* Effect.logInfo("hub server listening", {
+      port: server.port,
+      pid: process.pid,
+      instanceId: runID,
+      version: InstallationVersion,
+    })
     console.log(`opencode server listening on http://${server.hostname}:${server.port}`)
 
     yield* Effect.never

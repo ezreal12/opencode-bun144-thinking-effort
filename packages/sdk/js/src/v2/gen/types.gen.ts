@@ -7266,6 +7266,10 @@ export type GlobalHealthResponses = {
   200: {
     healthy: true
     version: string
+    newerVersion?: string
+    pid?: number
+    instanceId?: string
+    startedAt?: string
   }
 }
 

@@ -13,6 +13,7 @@ import { useTerminalDimensions } from "@opentui/solid"
 import { useTuiConfig } from "../config"
 import { HomeSessionDestinationProvider } from "./home/session-destination"
 import { useUpdateNotification } from "../context/update-notification"
+import { ServerStatusBanner } from "../component/server-status-banner"
 import { useTheme } from "../context/theme"
 import { useExit } from "../context/exit"
 
@@ -73,6 +74,9 @@ export function Home() {
 
   return (
     <HomeSessionDestinationProvider>
+      <box flexShrink={0} paddingLeft={2} paddingRight={2}>
+        <ServerStatusBanner />
+      </box>
       <box flexGrow={1} alignItems="center" paddingLeft={2} paddingRight={2}>
         <box flexGrow={1} minHeight={0} />
         <box height={4} minHeight={0} flexShrink={1} />

@@ -5,6 +5,7 @@ import path from "path"
 import { fileURLToPath } from "url"
 import { UI } from "@/cli/ui"
 import { errorMessage } from "@opencode-ai/tui/util/error"
+import { TuiLog } from "@opencode-ai/tui/util/log"
 import { withTimeout } from "@/util/timeout"
 import { withNetworkOptions, resolveNetworkOptionsNoConfig, hasArg } from "@/cli/network"
 import { Filesystem } from "@/util/filesystem"
@@ -16,6 +17,8 @@ import { writeHeapSnapshot } from "v8"
 import { ServerAuth } from "@/server/auth"
 import { validateSession } from "../tui/validate-session"
 import { connectHub } from "../tui/hub"
+import { createHubServerControl } from "../tui/hub-recovery"
+import { runID } from "@opencode-ai/core/observability/shared"
 import { win32InstallCtrlCGuard } from "@opencode-ai/tui/terminal-win32"
 
 declare global {
@@ -322,7 +325,16 @@ export const TuiThreadCommand = cmd({
       const updater = client
         ? createUpdater(async () => await client.call("checkUpgrade", { directory: cwd }))
         : undefined
-
+      const serverControl = hub
+        ? createHubServerControl({
+            port: hub.port,
+            url: hub.url,
+            headers,
+            settingsSource: hub.settingsSource,
+            runId: runID,
+            log: (level, message, fields) => TuiLog[level](message, fields),
+          })
+        : undefined
       try {
         const { Effect } = await import("effect")
         const { run } = await import("../tui/layer")
@@ -343,6 +355,7 @@ export const TuiThreadCommand = cmd({
             headers: transport.headers,
             events: transport.events,
             updater,
+            serverControl,
             hub: hub ? { version: hub.version, newerVersion: hub.newerVersion } : undefined,
             args: {
               continue: args.continue,

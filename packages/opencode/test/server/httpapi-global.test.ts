@@ -109,6 +109,30 @@ describe("global HttpApi", () => {
     }),
   )
 
+  it.live("reports hub process identity on health", () =>
+    Effect.gen(function* () {
+      HubState.reset()
+      try {
+        const expected = HubState.versionInfo()
+        const response = yield* HttpClientRequest.get(GlobalPaths.health).pipe(HttpClient.execute)
+        expect(response.status).toBe(200)
+
+        const body = yield* response.json
+        expect(body).toMatchObject({
+          healthy: true,
+          version: expected.hubVersion,
+          pid: process.pid,
+          instanceId: expected.instanceId,
+          startedAt: expected.startedAt,
+        })
+        expect(expected.instanceId).toMatch(/^[0-9a-f]{8}$/)
+        expect(expected.startedAt).toBe(new Date(expected.startedAt).toISOString())
+      } finally {
+        HubState.reset()
+      }
+    }),
+  )
+
   it.live("refuses hub restart while a session is active", () =>
     Effect.gen(function* () {
       HubState.reset()
