@@ -1,4 +1,5 @@
 import type { Hooks, PluginInput } from "@opencode-ai/plugin"
+import type { Model as ModelV2 } from "@opencode-ai/sdk/v2"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
 import { OAUTH_DUMMY_KEY } from "../../auth"
 import os from "os"
@@ -14,6 +15,32 @@ const OAUTH_PORT = 1455
 const OAUTH_POLLING_SAFETY_MARGIN_MS = 3000
 const ALLOWED_MODELS = new Set(["gpt-5.5", "gpt-5.3-codex-spark", "gpt-5.4", "gpt-5.4-mini", "gpt-6-sol", "gpt-6-luna"])
 const DISALLOWED_MODELS = new Set(["gpt-5.5-pro"])
+const CODEX_CONTEXT_LIMIT = { context: 400_000, input: 272_000, output: 128_000 }
+
+function defaultOAuthModel(id: string, providerID: string): ModelV2 {
+  return {
+    id,
+    providerID,
+    api: { id, url: "", npm: "@ai-sdk/openai" },
+    name: id,
+    family: "gpt",
+    capabilities: {
+      temperature: false,
+      reasoning: true,
+      attachment: true,
+      toolcall: true,
+      input: { text: true, audio: false, image: true, video: false, pdf: false },
+      output: { text: true, audio: false, image: false, video: false, pdf: false },
+      interleaved: false,
+    },
+    cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },
+    limit: { ...CODEX_CONTEXT_LIMIT },
+    status: "active",
+    options: {},
+    headers: {},
+    release_date: "",
+  }
+}
 
 interface PkceCodes {
   verifier: string
@@ -290,38 +317,40 @@ export async function CodexAuthPlugin(input: PluginInput, options: CodexAuthPlug
       async models(provider, ctx) {
         if (ctx.auth?.type !== "oauth") return provider.models
 
-        return Object.fromEntries(
-          Object.entries(provider.models)
-            .filter(([, model]) => {
-              if (model.options.reasoningMode === "pro") return false
-              if (ALLOWED_MODELS.has(model.api.id)) return true
-              if (DISALLOWED_MODELS.has(model.api.id)) return false
-              if (model.api.id === "gpt-5.6") return false
-              const match = model.api.id.match(/^gpt-(\d+)(?:\.(\d+))?/)
-              if (!match) return false
-              const major = Number(match[1])
-              const minor = Number(match[2] ?? 0)
-              return major > 5 || (major === 5 && minor > 4)
-            })
-            .map(([modelID, model]) => [
-              modelID,
-              {
-                ...model,
-                cost: {
-                  input: 0,
-                  output: 0,
-                  cache: { read: 0, write: 0 },
-                },
-                limit:
-                  model.id.includes("gpt-5.5") || model.id.includes("gpt-5.6")
-                    ? {
-                        context: 400_000,
-                        input: 272_000,
-                        output: 128_000,
-                      }
-                    : model.limit,
+        const filtered = Object.entries(provider.models)
+          .filter(([, model]) => {
+            if (model.options.reasoningMode === "pro") return false
+            if (ALLOWED_MODELS.has(model.api.id)) return true
+            if (DISALLOWED_MODELS.has(model.api.id)) return false
+            if (model.api.id === "gpt-5.6") return false
+            const match = model.api.id.match(/^gpt-(\d+)(?:\.(\d+))?/)
+            if (!match) return false
+            const major = Number(match[1])
+            const minor = Number(match[2] ?? 0)
+            return major > 5 || (major === 5 && minor > 4)
+          })
+          .map(([modelID, model]) => [
+            modelID,
+            {
+              ...model,
+              cost: {
+                input: 0,
+                output: 0,
+                cache: { read: 0, write: 0 },
               },
-            ]),
+              limit:
+                model.id.includes("gpt-5.5") || model.id.includes("gpt-5.6")
+                  ? { ...CODEX_CONTEXT_LIMIT }
+                  : model.limit,
+            },
+          ])
+
+        if (filtered.length > 0 || Object.keys(provider.models).length > 0) return Object.fromEntries(filtered)
+
+        // models.dev metadata can be missing for the openai provider; keep the
+        // OAuth model list usable with the allowed Codex model defaults.
+        return Object.fromEntries(
+          Array.from(ALLOWED_MODELS).map((id) => [id, defaultOAuthModel(id, provider.id)]),
         )
       },
     },
